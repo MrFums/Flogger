@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.0
+
+- New setting **Flea currency** (F12, General): roubles, dollars, euros, or GP. A listing is still priced in roubles, then converted with the traders' exchange rate. The right-click Quick sell line shows the same currency. Traders keep paying in their own currency.
+
 ## 1.1.4
 
 - Trader prices show again after a raid. Quick sell showed no trader price in the menu, and the first sale after a raid paused while the trader price lists loaded, because they weren't asked for again after the raid.
