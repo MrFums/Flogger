@@ -24,6 +24,14 @@ namespace Flogger
         FleaOnly
     }
 
+    public enum SellCurrency
+    {
+        Roubles,
+        Dollars,
+        Euros,
+        Gp
+    }
+
     public enum FleaRefused
     {
         Ask,
@@ -60,12 +68,13 @@ namespace Flogger
     {
         public const string Guid = "com.fums.flogger";
         public const string Name = "Fums-Flogger";
-        public const string Version = "1.1.4";
+        public const string Version = "1.2.0";
 
         internal static ManualLogSource Log;
 
         internal static ConfigEntry<bool> Enabled;
         internal static ConfigEntry<SellTo> Where;
+        internal static ConfigEntry<SellCurrency> Currency;
         internal static ConfigEntry<int> FleaMargin;
         internal static ConfigEntry<int> ListingShare;
         internal static ConfigEntry<SellSpeed> Speed;
@@ -155,6 +164,11 @@ namespace Flogger
                 new ConfigDescription("WhoeverPaysMost: the flea or the best trader, whichever gives more money. "
                     + "TradersOnly / FleaOnly: never use the other one.",
                     null, Shown(90)));
+            Currency = Config.Bind("1. General", "Flea currency", SellCurrency.Roubles,
+                new ConfigDescription("What a flea listing asks for. Roubles, dollars, euros, or GP. "
+                    + "The price is still worked out in roubles, then converted with the traders' exchange rate. "
+                    + "Traders still pay in whatever currency that trader uses.",
+                    null, Shown(85)));
             Speed = Config.Bind("1. General", "Sell speed (Better Flea)", SellSpeed.NearInstant,
                 new ConfigDescription("How fast Better Flea sells a Quick sell listing, and so what it asks. "
                     + "NearInstant: 85% of the flea value, sells in seconds. Fast: 90%, within about a minute. "
@@ -540,18 +554,18 @@ namespace Flogger
                     if (total <= 0d)
                         return plain;
                     return lost >= 1d
-                        ? $"Quick sell ({items.Count} items, ~{QuickSeller.Money(total)}, ~{QuickSeller.Money(lost)} lost to flea locks)"
-                        : $"Quick sell ({items.Count} items, ~{QuickSeller.Money(total)})";
+                        ? $"Quick sell ({items.Count} items, ~{QuickSeller.Ask(total)}, ~{QuickSeller.Ask(lost)} lost to flea locks)"
+                        : $"Quick sell ({items.Count} items, ~{QuickSeller.Ask(total)})";
                 }
 
                 if (last == null)
                     return plain;
-                string locked = last.FleaLocked ? $", flea locked ~{QuickSeller.Money(last.FleaNet)}" : "";
+                string locked = last.FleaLocked ? $", flea locked ~{QuickSeller.Ask(last.FleaNet)}" : "";
                 if (total <= 0d)
                     return !last.HasTrader && !last.FleaPossible ? $"Quick sell (can't be sold{locked})" : plain;
                 return last.ToFlea
-                    ? $"Quick sell (flea ~{QuickSeller.Money(total)})"
-                    : $"Quick sell ({last.Trader.Trader.LocalizedName} {QuickSeller.Money(total)}{locked})";
+                    ? $"Quick sell (flea ~{QuickSeller.Ask(total)})"
+                    : $"Quick sell ({last.Trader.Trader.LocalizedName} {QuickSeller.Ask(total)}{locked})";
             }
             catch (Exception e)
             {

@@ -329,7 +329,7 @@ namespace Flogger
                 await ListOnFlea(ragFair, group, stash);
                 int listed = group.Where(s => !StillOwned(s.Item, stash)).Sum(s => s.Count);
                 if (listed > 0)
-                    done.Add($"{first.Name}{(listed > 1 ? $" x{listed}" : "")} listed on the flea for {Money(first.ListPrice)}{(listed > 1 ? " each" : "")} "
+                    done.Add($"{first.Name}{(listed > 1 ? $" x{listed}" : "")} listed on the flea for {Ask(first.ListPrice)}{(listed > 1 ? " each" : "")} "
                              + $"(fee {Money(group.Sum(s => s.Fee))})");
 
                 foreach (Sale sale in group.Where(s => StillOwned(s.Item, stash)))
@@ -429,7 +429,7 @@ namespace Flogger
 
         private static async Task ListOnFlea(RagFair ragFair, List<Sale> sales, Stash stash)
         {
-            var requirement = new BarterTemplate { _tpl = CurrencyUtil.ROUBLE_ID.ToString(), count = sales[0].ListPrice };
+            var requirement = new BarterTemplate { _tpl = AskCurrency.ToString(), count = AskCount(sales[0].ListPrice) };
             var finished = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             ragFair.AddOffer(false, sales.Select(s => s.Item.Id.ToString()).ToArray(), new[] { requirement }, () => finished.TrySetResult(true));
             await finished.Task;
@@ -491,6 +491,97 @@ namespace Flogger
         private static string Number(double amount)
         {
             return Math.Round(amount).ToString("N0", CultureInfo.InvariantCulture);
+        }
+
+        private static readonly MongoID GpId = new MongoID("5d235b4d86f7742e017bc88a");
+
+        private static MongoID AskCurrency
+        {
+            get
+            {
+                switch (Plugin.Currency.Value)
+                {
+                    case SellCurrency.Dollars:
+                        return CurrencyUtil.DOLLAR_ID;
+                    case SellCurrency.Euros:
+                        return CurrencyUtil.EURO_ID;
+                    case SellCurrency.Gp:
+                        return GpId;
+                    default:
+                        return CurrencyUtil.ROUBLE_ID;
+                }
+            }
+        }
+
+        // Roubles per one of the listing currency. Traders publish this; a rate outside the usual band is ignored.
+        private static double RoublesPer(SellCurrency currency)
+        {
+            MongoID id = currency == SellCurrency.Dollars ? CurrencyUtil.DOLLAR_ID
+                : currency == SellCurrency.Euros ? CurrencyUtil.EURO_ID
+                : GpId;
+            var traders = Market.Session?.Traders;
+            if (traders != null)
+            {
+                foreach (Trader trader in traders)
+                {
+                    double rate;
+                    if (trader?._supplyData?.CurrencyCourses != null
+                        && trader._supplyData.CurrencyCourses.TryGetValue(id.ToString(), out rate)
+                        && Plausible(currency, rate))
+                        return rate;
+                }
+            }
+
+            switch (currency)
+            {
+                case SellCurrency.Dollars:
+                    return 150d;
+                case SellCurrency.Euros:
+                    return 160d;
+                default:
+                    return 38000d;
+            }
+        }
+
+        private static bool Plausible(SellCurrency currency, double rate)
+        {
+            switch (currency)
+            {
+                case SellCurrency.Dollars:
+                    return rate >= 40d && rate <= 400d;
+                case SellCurrency.Euros:
+                    return rate >= 40d && rate <= 450d;
+                case SellCurrency.Gp:
+                    return rate >= 5000d && rate <= 120000d;
+                default:
+                    return rate > 1d;
+            }
+        }
+
+        private static int AskCount(int roubles)
+        {
+            if (Plugin.Currency.Value == SellCurrency.Roubles)
+                return roubles;
+            double each = RoublesPer(Plugin.Currency.Value);
+            if (each <= 0d)
+                return roubles;
+            return Math.Max(1, (int)Math.Round(roubles / each));
+        }
+
+        public static string Ask(double roubles)
+        {
+            int amount = AskCount((int)Math.Round(roubles));
+            switch (Plugin.Currency.Value)
+            {
+                case SellCurrency.Dollars:
+                    return "$" + Number(amount);
+                case SellCurrency.Euros:
+                    return "€" + Number(amount);
+                case SellCurrency.Gp:
+                    return Number(amount) + " GP";
+                default:
+                    return Money(roubles);
+            }
         }
 
         public static string Money(double roubles)
