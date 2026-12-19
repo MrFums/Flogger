@@ -1,8 +1,8 @@
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Net.Http;
-using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using System.Threading;
 using System;
@@ -11,17 +11,27 @@ using EFT.InventoryLogic;
 using EFT.Trading;
 using EFT.UI.Ragfair;
 using EFT;
-using Newtonsoft.Json;
-using SPT.Common.Http;
-using SPT.Common.Utils;
 using UnityEngine;
 
 namespace Flogger
 {
+    internal static class Currency
+    {
+        public const string Rouble = "5449016a4bdc2d6f028b456f";
+        public const string Dollar = "5696686a4bdc2da3298b456a";
+        public const string Euro = "569668774bdc2da2298b4568";
+
+        public static MongoID RoubleId => new MongoID(Rouble);
+    }
+
     internal struct TraderBid
     {
         public Trader Trader;
         public double Roubles;
+
+        // what the trader pays, in its own currency
+        public int Amount;
+        public string Currency;
     }
 
     internal static class Market
@@ -30,9 +40,9 @@ namespace Flogger
         private const float RetryAfter = 10f;
         private const float MaxRetryAfter = 300f;
 
-        // Keyed by the trader object, not its Id: after a raid the game makes new traders with the same Ids and no
-        // price lists, and those must be asked for again.
-        private static readonly Dictionary<Trader, PriceLoad> Loads = new Dictionary<Trader, PriceLoad>(new SameTrader());
+        // Keyed by the trader object (its pointer), not its Id: after a raid the game makes new traders with the same Ids
+        // and no price lists, and those must be asked for again.
+        private static readonly Dictionary<IntPtr, PriceLoad> Loads = new Dictionary<IntPtr, PriceLoad>();
 
         private sealed class PriceLoad
         {
@@ -41,15 +51,9 @@ namespace Flogger
             public float RetryAt = float.NegativeInfinity;
         }
 
-        private sealed class SameTrader : IEqualityComparer<Trader>
-        {
-            public bool Equals(Trader a, Trader b) => ReferenceEquals(a, b);
-            public int GetHashCode(Trader trader) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(trader);
-        }
-
         public static IEftSession Session => Singleton<ClientApplication<IEftSession>>.Instance?.GetClientBackEndSession();
 
-        public static bool InRaid => Singleton<GameWorld>.Instantiated && !(Singleton<GameWorld>.Instance is HideoutGameWorld);
+        public static bool InRaid => Singleton<GameWorld>.Instantiated && !Il2Cpp.Is<HideoutGameWorld>(Singleton<GameWorld>.Instance);
 
         public static RagFair OpenFlea
         {
@@ -78,7 +82,7 @@ namespace Flogger
         private static bool Settled(Trader trader)
         {
             return trader._supplyData != null
-                   || Loads.TryGetValue(trader, out PriceLoad load) && !IsRunning(load) && Time.realtimeSinceStartup < load.RetryAt;
+                   || Loads.TryGetValue(trader.Pointer, out PriceLoad load) && !IsRunning(load) && Time.realtimeSinceStartup < load.RetryAt;
         }
 
         // Asks for every unlocked trader's price list that's missing, and waits for those already being asked for.
@@ -103,7 +107,7 @@ namespace Flogger
 
         private static IEnumerable<Trader> Unlocked(IEftSession session)
         {
-            return session.Traders.Where(t => t?.Info != null && t.Info.Available);
+            return Il2Cpp.Items(session.Traders).Where(t => t?.Info != null && t.Info.Available);
         }
 
         private static bool IsRunning(PriceLoad load)
@@ -117,8 +121,8 @@ namespace Flogger
             if (Loads.Count <= current.Count)
                 return;
 
-            var keep = new HashSet<Trader>(current, new SameTrader());
-            foreach (Trader old in Loads.Keys.Where(t => !keep.Contains(t)).ToList())
+            var keep = new HashSet<IntPtr>(current.Select(t => t.Pointer));
+            foreach (IntPtr old in Loads.Keys.Where(t => !keep.Contains(t)).ToList())
                 Loads.Remove(old);
         }
 
@@ -127,8 +131,8 @@ namespace Flogger
             if (trader._supplyData != null)
                 return Task.CompletedTask;
 
-            if (!Loads.TryGetValue(trader, out PriceLoad load))
-                Loads[trader] = load = new PriceLoad();
+            if (!Loads.TryGetValue(trader.Pointer, out PriceLoad load))
+                Loads[trader.Pointer] = load = new PriceLoad();
             if (IsRunning(load))
                 return load.Pending;
             if (Time.realtimeSinceStartup < load.RetryAt)
@@ -142,7 +146,7 @@ namespace Flogger
             string why = "the server sent none";
             try
             {
-                var result = await session.GetSupplyData(trader.Id);
+                var result = await MainThread.Await(session.GetSupplyData(trader.Id));
                 if (result.Succeed && result.Value != null && trader._supplyData == null)
                     trader._supplyData = result.Value;
             }
@@ -164,6 +168,60 @@ namespace Flogger
             Plugin.Log.LogWarning($"Could not load prices for trader {trader.Id} ({why}), asking again in {wait:0} s.");
         }
 
+        // What the trader pays for the item now, in its own currency. Nothing if it doesn't buy it.
+        public static bool Price(Trader trader, Item item, out Trader.ItemPrice price)
+        {
+            price = default;
+            Il2CppSystem.Nullable<Trader.ItemPrice> offer;
+            try
+            {
+                offer = trader.GetUserItemPrice(item);
+            }
+            catch (OverflowException)
+            {
+                return false;
+            }
+
+            if (offer == null || !offer.HasValue)
+                return false;
+            price = offer.Value;
+            return price.CurrencyId != null && price.CurrencyId.HasValue && price.Amount > 0;
+        }
+
+        // The money the player wants flea listings to ask for (and traders to pay in, with Only traders who pay in it).
+        internal static string WantedCurrency
+        {
+            get
+            {
+                switch (Plugin.PaidIn.Value)
+                {
+                    case PayIn.Dollars:
+                        return Currency.Dollar;
+                    case PayIn.Euros:
+                        return Currency.Euro;
+                    default:
+                        return Currency.Rouble;
+                }
+            }
+        }
+
+        // Roubles for one of a currency: the traders' courses, which are the handbook prices the flea itself values
+        // money at. 0 until some trader's prices have loaded.
+        internal static double RoublesPer(string currency)
+        {
+            if (currency == Currency.Rouble)
+                return 1d;
+            var session = Session;
+            if (session?.Traders == null)
+                return 0d;
+            foreach (Trader trader in Il2Cpp.Items(session.Traders))
+            {
+                if (trader?._supplyData != null && trader.CurrencyCourses.TryGetValue(currency, out double rate) && rate > 0d)
+                    return rate;
+            }
+            return 0d;
+        }
+
         public static bool BestTrader(Item item, out TraderBid best)
         {
             best = default;
@@ -175,15 +233,17 @@ namespace Flogger
             {
                 if (trader._supplyData == null || trader.Id == FenceId && !Plugin.IncludeFence.Value)
                     continue;
-
-                Trader.ItemPrice? price = trader.GetUserItemPrice(item);
-                if (price?.CurrencyId == null || price.Value.Amount <= 0)
+                if (!Price(trader, item, out Trader.ItemPrice price))
                     continue;
 
-                double rate = trader.CurrencyCourses.TryGetValue(price.Value.CurrencyId.Value.ToString(), out double r) ? r : 1d;
-                double roubles = price.Value.Amount * rate;
+                string currency = price.CurrencyId.Value.ToString();
+                if (Plugin.OnlyPaidIn.Value && currency != WantedCurrency)
+                    continue;
+
+                double rate = trader.CurrencyCourses.TryGetValue(currency, out double r) ? r : 1d;
+                double roubles = price.Amount * rate;
                 if (roubles > best.Roubles)
-                    best = new TraderBid { Trader = trader, Roubles = roubles };
+                    best = new TraderBid { Trader = trader, Roubles = roubles, Amount = price.Amount, Currency = currency };
             }
 
             return best.Trader != null;
@@ -359,7 +419,8 @@ namespace Flogger
         private const int AverageTimeoutMs = 30000;
         public const float KeepFor = 120f;
 
-        private static readonly JsonSerializerSettings Json = new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore };
+        private static readonly JsonSerializerOptions Reading = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+        private static readonly JsonSerializerOptions Writing = new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
         private static readonly Func<string, Ticket, Task<double?>> AskFlea = Post;
         private static readonly Func<string, Ticket, Task<double?>> AskAverage = MarketAverage;
 
@@ -446,24 +507,9 @@ namespace Flogger
 
         private static async Task<double?> Send(string body)
         {
-            Client client = RequestHandler.HttpClient;
-            using (HttpRequestMessage request = client.CreateNewHttpRequest(HttpMethod.Post, FleaRoute))
-            {
-                request.Content = new StringContent(body, Encoding.UTF8, "application/json");
-                using (HttpResponseMessage response = await client.HttpClient.SendAsync(request))
-                {
-                    if (!response.IsSuccessStatusCode)
-                        throw new Exception("the server answered " + (int)response.StatusCode);
-
-                    byte[] data = await response.Content.ReadAsByteArrayAsync();
-                    if (Zlib.IsCompressed(data))
-                        data = Zlib.Decompress(data);
-
-                    var answer = JsonConvert.DeserializeObject<FleaAnswer>(Encoding.UTF8.GetString(data))
-                                 ?? throw new Exception("the server sent nothing back");
-                    return answer.Price;
-                }
-            }
+            var answer = JsonSerializer.Deserialize<FleaAnswer>(await Wire.Post(FleaRoute, body), Reading)
+                         ?? throw new Exception("the server sent nothing back");
+            return answer.Price;
         }
 
         private static Task<double?> MarketAverage(string tpl, Ticket ticket)
@@ -476,32 +522,19 @@ namespace Flogger
             if (Market.Session == null)
                 return null;
 
-            Client client = RequestHandler.HttpClient;
-            byte[] body = Zlib.Compress(Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new { templateId = tpl })), ZlibCompression.Maximum);
-            using (var timeout = new CancellationTokenSource(AverageTimeoutMs))
-            using (HttpRequestMessage request = client.CreateNewHttpRequest(HttpMethod.Post, MarketRoute))
+            string json = JsonSerializer.Serialize(new { templateId = tpl });
+            string reply;
+            try
             {
-                request.Content = new ByteArrayContent(body);
-                try
-                {
-                    using (HttpResponseMessage response = await client.HttpClient.SendAsync(request, timeout.Token))
-                    {
-                        if (!response.IsSuccessStatusCode)
-                            throw new Exception("the server answered " + (int)response.StatusCode);
-
-                        byte[] data = await response.Content.ReadAsByteArrayAsync();
-                        if (Zlib.IsCompressed(data))
-                            data = Zlib.Decompress(data);
-
-                        var answer = JsonConvert.DeserializeObject<MarketAnswer>(Encoding.UTF8.GetString(data));
-                        return answer != null && answer.Err == 0 ? answer.Data?.Avg : null;
-                    }
-                }
-                catch (OperationCanceledException) when (timeout.IsCancellationRequested)
-                {
-                    throw new TimeoutException("the market prices took too long");
-                }
+                reply = await Wire.Post(MarketRoute, json, AverageTimeoutMs);
             }
+            catch (OperationCanceledException)
+            {
+                throw new TimeoutException("the market prices took too long");
+            }
+
+            var answer = JsonSerializer.Deserialize<MarketAnswer>(reply, Reading);
+            return answer != null && answer.Err == 0 ? answer.Data?.Avg : null;
         }
 
         private static Task<double> Ask(Dictionary<string, Entry> cache, string key, Func<string, Ticket, Task<double?>> ask, float maxAge, Priority priority)
@@ -589,14 +622,14 @@ namespace Flogger
 
         private static async Task<double> GetAverage(Item item, float maxAge, Priority priority)
         {
-            double price = await Ask(Average, item.TemplateId.ToString(), AskAverage, maxAge, priority);
+            double price = await Ask(Average, item.StringTemplateId, AskAverage, maxAge, priority);
             return price == Unknown ? 0d : Sum(item);
         }
 
         private static bool TryAverage(Item item, out double price)
         {
             price = 0d;
-            Entry entry = Peek(Average, item.TemplateId.ToString(), AskAverage);
+            Entry entry = Peek(Average, item.StringTemplateId, AskAverage);
             if (entry.Price <= 0d && entry.Pending != null)
                 return false;
             price = Sum(item);
@@ -605,7 +638,7 @@ namespace Flogger
 
         private static double Sum(Item item)
         {
-            double price = Average.TryGetValue(item.TemplateId.ToString(), out Entry entry) ? entry.Price : 0d;
+            double price = Average.TryGetValue(item.StringTemplateId, out Entry entry) ? entry.Price : 0d;
             if (price <= 0d)
                 return 0d;
 
@@ -614,14 +647,14 @@ namespace Flogger
 
         private static double Quality(Item item)
         {
-            if (item is Weapon)
+            if (Il2Cpp.Is<Weapon>(item))
                 return Math.Round(PartQuality(item), 5);
 
             double sum = 0;
             int count = 0;
-            foreach (Item part in item.GetAllItems())
+            foreach (Item part in AllItems(item))
             {
-                if (part != item && !Attached(part, item))
+                if (!Il2Cpp.Same(part, item) && !Attached(part, item))
                     continue;
                 if (part.TryGetItemComponent(out ArmorComponent armor) && armor.Repairable.TemplateDurability <= 0)
                     continue;
@@ -646,7 +679,7 @@ namespace Flogger
                 quality = (key.Template.MaximumNumberOfUsage - key.NumberOfUsages) / (double)key.Template.MaximumNumberOfUsage;
             else if (item.TryGetItemComponent(out ResourceComponent resource) && resource.MaxResource > 0 && resource.Value < resource.MaxResource)
                 quality = resource.Value / resource.MaxResource;
-            else if (item is RepairKit repairKit && repairKit.MaxRepairResource > 0)
+            else if (item.TryCast<RepairKit>() is RepairKit repairKit && repairKit.MaxRepairResource > 0)
                 quality = repairKit.Resource / repairKit.MaxRepairResource;
 
             return quality <= 0 ? 0.01 : quality;
@@ -659,54 +692,64 @@ namespace Flogger
 
         private class MarketAnswer
         {
-            [JsonProperty("err")]
+            [JsonPropertyName("err")]
             public int Err { get; set; }
 
-            [JsonProperty("data")]
+            [JsonPropertyName("data")]
             public MarketPrices Data { get; set; }
         }
 
         private class MarketPrices
         {
-            [JsonProperty("avg")]
+            [JsonPropertyName("avg")]
             public double? Avg { get; set; }
+        }
+
+        public static IEnumerable<Item> AllItems(Item root)
+        {
+            return Il2Cpp.Items(root.GetAllItems());
         }
 
         // The item and its attached parts as the server stores them, without the item's own stack count,
         // so the answer is for one of it.
         private static string Serialize(Item root)
         {
-            var ids = new Dictionary<Item, string>();
-            foreach (Item item in root.GetAllItems())
+            var ids = new Dictionary<IntPtr, string>();
+            var order = new List<Item>();
+            foreach (Item item in AllItems(root))
             {
-                if (item == root || Attached(item, root))
-                    ids[item] = (ids.Count + 1).ToString("x24");
+                if (Il2Cpp.Same(item, root) || Attached(item, root))
+                {
+                    ids[item.Pointer] = (ids.Count + 1).ToString("x24");
+                    order.Add(item);
+                }
             }
 
             var parts = new List<object>();
-            foreach (Item item in ids.Keys)
+            foreach (Item item in order)
             {
+                bool isRoot = Il2Cpp.Same(item, root);
                 ItemAddress address = item.CurrentAddress;
-                var upd = Upd(item, item != root);
+                var upd = Upd(item, !isRoot);
                 parts.Add(new Dictionary<string, object>
                 {
-                    ["_id"] = ids[item],
-                    ["_tpl"] = item.TemplateId.ToString(),
-                    ["parentId"] = item == root ? null : ids[address.Container.ParentItem],
-                    ["slotId"] = item == root ? null : address.Container.ID,
+                    ["_id"] = ids[item.Pointer],
+                    ["_tpl"] = item.StringTemplateId,
+                    ["parentId"] = isRoot ? null : ids[address.Container.ParentItem.Pointer],
+                    ["slotId"] = isRoot ? null : address.Container.ID,
                     ["upd"] = upd.Count > 0 ? upd : null
                 });
             }
 
-            return JsonConvert.SerializeObject(parts, Json);
+            return JsonSerializer.Serialize(parts, Writing);
         }
 
-        private static bool Attached(Item item, Item root)
+        public static bool Attached(Item item, Item root)
         {
-            while (item != root)
+            while (!Il2Cpp.Same(item, root))
             {
                 ItemAddress address = item.CurrentAddress;
-                if (address == null || address is GridItemAddress)
+                if (address == null || Il2Cpp.Is<GridItemAddress>(address))
                     return false;
                 item = address.Container.ParentItem;
                 if (item == null)

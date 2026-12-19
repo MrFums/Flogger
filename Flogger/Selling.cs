@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System;
 using Comfort.Common;
@@ -11,7 +12,8 @@ using EFT.Trading;
 using EFT.UI.Ragfair;
 using EFT.UI;
 using EFT;
-using HarmonyLib;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
+using UnityEngine;
 
 namespace Flogger
 {
@@ -24,8 +26,11 @@ namespace Flogger
         public TraderBid Trader;
         public bool HasTrader => Trader.Trader != null;
 
+        // ListPrice is in roubles; Ask is the same price in the money the listing asks for (see Currency)
         public int ListPrice;
+        public int Ask;
         public int Fee;
+        public bool FeeKnown;
         public double FleaNet;
         public bool FleaPossible;
         public bool FleaBanned;
@@ -38,7 +43,7 @@ namespace Flogger
         public bool ToFlea;
 
         // Loose copies of an item at the same price go up as one offer, the way the game lists several at once.
-        public string Offer => Item.GetAllItems().Skip(1).Any() ? Item.Id.ToString() : $"{Item.TemplateId}:{ListPrice}";
+        public string Offer => FleaValue.AllItems(Item).Skip(1).Any() ? Item.Id.ToString() : $"{Item.StringTemplateId}:{ListPrice}";
 
         // fleaFirst: the flea is wanted whatever a trader pays, so anything it can't take is asked about.
         public static Sale For(Item item, double fleaValue, RagFair ragFair, ItemController controller, SellTo where, bool fleaFirst = false)
@@ -51,10 +56,19 @@ namespace Flogger
 
             if (fleaValue > 0d)
             {
-                sale.ListPrice = QuickSeller.ListPrice(fleaValue);
+                // Worked out in roubles, asked in the chosen money. The rouble price is taken back from the amount
+                // asked, so the fee and the comparison use what the listing really asks.
+                double rate = Market.RoublesPer(Market.WantedCurrency);
+                sale.Ask = rate > 0d ? (int)Math.Round(QuickSeller.ListPrice(fleaValue) / rate) : 0;
+                sale.ListPrice = (int)Math.Round(sale.Ask * rate);
+            }
+
+            if (sale.Ask > 0)
+            {
                 try
                 {
                     sale.Fee = (int)Math.Ceiling(PriceCalculator.CalculateTaxPrice(item, sale.Count, sale.ListPrice, false));
+                    sale.FeeKnown = true;
                 }
                 catch (Exception)
                 {
@@ -75,13 +89,17 @@ namespace Flogger
 
             // The game's own check (examined, banned, found in raid, empty...). Better Flea adds its bans and
             // purchase lock to it.
-            if (!RagFair.CanBeSelectedAtRagfair(item, controller, out string error))
+            if (!ragFair.CanBeSelectedAtRagfair(item, controller, out string error))
             {
                 sale.FleaRefusal = string.IsNullOrEmpty(error) ? "can't be listed on the flea" : error;
                 sale.FleaBanned = true;
             }
             else if (fleaValue <= 0d)
                 sale.FleaRefusal = "no flea price for it";
+            else if (sale.Ask <= 0)
+                sale.FleaRefusal = Market.RoublesPer(Market.WantedCurrency) > 0d
+                    ? $"it's worth less than {QuickSeller.AskMoney(1)} on the flea"
+                    : "the exchange rate isn't known yet";
             else if (sale.FleaNet <= 0d)
                 sale.FleaRefusal = "the flea fee is more than it would sell for";
             else
@@ -96,18 +114,27 @@ namespace Flogger
         private const string StillFull = "it still has things in it";
         private const float SaleMaxAge = 15f;
 
-        private static readonly AccessTools.FieldRef<ItemUiContext, ItemController> ItemControllerOf =
-            AccessTools.FieldRefAccess<ItemUiContext, ItemController>("_itemController");
-
         private static bool _busy;
 
-        public static ItemController PlayerController => ItemUiContext.Instance != null ? ItemControllerOf(ItemUiContext.Instance) : null;
+        public static ItemController PlayerController => ItemUiContext.Instance?._itemController;
 
         public static Stash PlayerStash =>
-            (PlayerController as InventoryController)?.Inventory?.Stash ?? Market.Session?.Profile?.Inventory?.Stash;
+            PlayerController?.TryCast<InventoryController>()?.Inventory?.Stash ?? Market.Session?.Profile?.Inventory?.Stash;
 
         public static Item PlayerEquipment =>
-            (PlayerController as InventoryController)?.Inventory?.Equipment ?? Market.Session?.Profile?.Inventory?.Equipment;
+            PlayerController?.TryCast<InventoryController>()?.Inventory?.Equipment ?? Market.Session?.Profile?.Inventory?.Equipment;
+
+        // The game's own notifications: SPT 5.0 needs every argument given (a left-out colour would be a null).
+        public static void Warn(string text)
+        {
+            NotificationManager.DisplayWarningNotification(text, ENotificationDurationType.Default);
+        }
+
+        public static void Tell(string text)
+        {
+            NotificationManager.DisplayMessageNotification(text, ENotificationDurationType.Default, ENotificationIconType.Default,
+                new Il2CppSystem.Nullable<Color>(), true);
+        }
 
         public static int ListPrice(double fleaValue)
         {
@@ -139,7 +166,7 @@ namespace Flogger
         {
             if (_busy)
             {
-                NotificationManager.DisplayWarningNotification("Quick sell is still busy with the last sale.");
+                Warn("Quick sell is still busy with the last sale.");
                 return;
             }
 
@@ -151,7 +178,7 @@ namespace Flogger
             catch (Exception e)
             {
                 Plugin.Log.LogError($"Quick sell failed: {e}");
-                NotificationManager.DisplayWarningNotification("Quick sell failed, see BepInEx\\LogOutput.log.");
+                Warn("Quick sell failed, see BepInEx\\LogOutput.log.");
             }
             finally
             {
@@ -163,7 +190,7 @@ namespace Flogger
         {
             if (item == null || stash == null || controller == null)
                 return "not available";
-            if (item is Money)
+            if (Il2Cpp.Is<Money>(item))
                 return "it's money";
             if (item.QuestItem)
                 return "quest item";
@@ -180,16 +207,32 @@ namespace Flogger
 
         public static bool HasContents(Item item)
         {
-            return item is CompoundItem compound && compound.Grids.Any(grid => grid.Items.Any());
+            CompoundItem compound = item?.TryCast<CompoundItem>();
+            if (compound?.Grids == null)
+                return false;
+            foreach (var grid in compound.Grids)
+            {
+                if (grid != null && Il2Cpp.Items(grid.Items).Any())
+                    return true;
+            }
+            return false;
+        }
+
+        private static IEnumerable<Item> Parents(Item item)
+        {
+            return Il2Cpp.Items(item.GetAllParentItems());
         }
 
         public static List<Item> Sellable(List<Item> picked, Stash stash, ItemController controller, List<string> problems)
         {
-            var chosen = new HashSet<Item>(picked.Where(i => i != null));
+            var chosen = new Dictionary<IntPtr, Item>();
+            foreach (Item item in picked.Where(i => i != null))
+                chosen[item.Pointer] = item;
+
             var items = new List<Item>();
-            foreach (Item item in chosen)
+            foreach (Item item in chosen.Values)
             {
-                if (item.GetAllParentItems().Any(chosen.Contains))
+                if (Parents(item).Any(parent => chosen.ContainsKey(parent.Pointer)))
                     continue;
 
                 string why = Unsellable(item, stash, controller, true);
@@ -211,7 +254,7 @@ namespace Flogger
 
         private static IEnumerable<Item> Contents(Item container)
         {
-            return container.GetAllItems().Where(i => i != container && i.CurrentAddress is GridItemAddress);
+            return FleaValue.AllItems(container).Where(i => !Il2Cpp.Same(i, container) && Il2Cpp.Is<GridItemAddress>(i.CurrentAddress)).ToList();
         }
 
         private static async Task SellAll(List<Item> picked, SellTo where, bool fleaFirst)
@@ -246,10 +289,10 @@ namespace Flogger
         private static int Depth(Item item, Item root)
         {
             int depth = 0;
-            foreach (Item parent in item.GetAllParentItems())
+            foreach (Item parent in Parents(item))
             {
                 depth++;
-                if (parent == root)
+                if (Il2Cpp.Same(parent, root))
                     break;
             }
             return depth;
@@ -266,7 +309,7 @@ namespace Flogger
             string text = $"{(one ? Name(full[0]) : $"{full.Count} of these")} still {(one ? "has" : "have")} {inside} item{(inside == 1 ? "" : "s")} inside.\n\n"
                           + "Sell everything inside too? Each item goes wherever it fetches the most, then the empty "
                           + (one ? "container is" : "containers are") + " sold.";
-            return await context.ShowMessageWindow(out _, text, "Quick sell");
+            return await MainThread.Await(context.ShowMessageWindow(out _, text, "Quick sell", false, false));
         }
 
         private static async Task SellWave(List<Item> wave, Stash stash, ItemController controller, List<string> done, List<string> problems,
@@ -300,7 +343,7 @@ namespace Flogger
                 Sale sale = Sale.For(items[i], value, ragFair, controller, where, fleaFirst);
                 if (value > 0d)
                     Plugin.Log.LogInfo($"{sale.Name}: flea value {Money(value)} ({(exact ? "Better Flea" : "base game")}), "
-                                       + $"listing price {Money(sale.ListPrice)}, fee {Money(sale.Fee)}");
+                                       + $"listing price {AskMoney(sale.Ask)}, fee {Money(sale.Fee)}");
                 all.Add(sale);
             }
             Plan(all, Market.FreeOffers(ragFair), Roubles(stash), where);
@@ -319,8 +362,8 @@ namespace Flogger
                     sales.Add(sale);
             }
 
-            foreach (var group in sales.Where(s => !s.ToFlea).GroupBy(s => s.Trader.Trader))
-                await SellToTrader(session, group.Key, group.ToList(), done, problems);
+            foreach (var group in sales.Where(s => !s.ToFlea).GroupBy(s => s.Trader.Trader.Pointer))
+                await SellToTrader(session, group.First().Trader.Trader, group.ToList(), done, problems);
 
             foreach (var offer in sales.Where(s => s.ToFlea).GroupBy(s => s.Offer))
             {
@@ -329,7 +372,7 @@ namespace Flogger
                 await ListOnFlea(ragFair, group, stash);
                 int listed = group.Where(s => !StillOwned(s.Item, stash)).Sum(s => s.Count);
                 if (listed > 0)
-                    done.Add($"{first.Name}{(listed > 1 ? $" x{listed}" : "")} listed on the flea for {Money(first.ListPrice)}{(listed > 1 ? " each" : "")} "
+                    done.Add($"{first.Name}{(listed > 1 ? $" x{listed}" : "")} listed on the flea for {AskMoney(first.Ask)}{(listed > 1 ? " each" : "")} "
                              + $"(fee {Money(group.Sum(s => s.Fee))})");
 
                 foreach (Sale sale in group.Where(s => StillOwned(s.Item, stash)))
@@ -345,8 +388,8 @@ namespace Flogger
 
             if (refused.Count > 0 && await SellRefusedToTraders(refused))
             {
-                foreach (var group in refused.GroupBy(s => s.Trader.Trader))
-                    await SellToTrader(session, group.Key, group.ToList(), done, problems);
+                foreach (var group in refused.GroupBy(s => s.Trader.Trader.Pointer))
+                    await SellToTrader(session, group.First().Trader.Trader, group.ToList(), done, problems);
             }
             else
             {
@@ -366,7 +409,7 @@ namespace Flogger
 
             double total = refused.Sum(s => s.Trader.Roubles);
             var text = new StringBuilder(refused.Count == 1
-                ? $"Sell it to {refused[0].Trader.Trader.LocalizedName} for {Money(total)} instead? The flea can't take it."
+                ? $"Sell it to {refused[0].Trader.Trader.LocalizedName} for {Money(refused[0].Trader)} instead? The flea can't take it."
                 : $"Sell {refused.Count} items to traders for {Money(total)} instead? The flea can't take them.");
 
             double lost = refused.Sum(s => Math.Max(0d, s.FleaNet - s.Trader.Roubles));
@@ -376,15 +419,15 @@ namespace Flogger
             foreach (var reason in refused.GroupBy(s => s.FleaRefusal))
             {
                 text.Append("\n\n").Append(char.ToUpper(reason.Key[0])).Append(reason.Key.Substring(1)).Append(':');
-                foreach (var same in reason.GroupBy(s => (s.Name, s.Trader.Trader)))
+                foreach (var same in reason.GroupBy(s => (s.Name, s.Trader.Trader.Pointer)))
                 {
                     int count = same.Count();
                     text.Append('\n').Append(same.Key.Name).Append(count > 1 ? $" x{count}" : "")
-                        .Append(" - ").Append(same.Key.Trader.LocalizedName).Append(' ').Append(Money(same.Sum(s => s.Trader.Roubles)));
+                        .Append(" - ").Append(same.First().Trader.Trader.LocalizedName).Append(' ').Append(Money(same.Sum(s => s.Trader.Amount), same.First().Trader.Currency));
                 }
             }
 
-            return await context.ShowScrolledMessageWindow(out _, text.ToString(), "Quick sell");
+            return await MainThread.Await(context.ShowScrolledMessageWindow(out _, text.ToString(), "Quick sell", false, false));
         }
 
         private static async Task SellToTrader(IEftSession session, Trader trader, List<Sale> sales, List<string> done, List<string> problems)
@@ -393,24 +436,23 @@ namespace Flogger
             int total = 0;
             foreach (Sale sale in sales)
             {
-                Trader.ItemPrice? price = trader.GetUserItemPrice(sale.Item);
-                if (price == null || price.Value.Amount <= 0)
+                if (!Market.Price(trader, sale.Item, out Trader.ItemPrice price))
                 {
                     problems.Add($"{sale.Name}: {trader.LocalizedName} won't buy it any more");
                     continue;
                 }
-                total += price.Value.Amount;
+                total += price.Amount;
                 selling.Add(sale);
             }
             if (selling.Count == 0)
                 return;
 
-            TradingItemReference[] references = selling
-                .Select(s => new TradingItemReference { Item = s.Item, Count = s.Count, SchemeId = 0 })
-                .ToArray();
+            var references = new Il2CppReferenceArray<TradingItemReference>(selling.Count);
+            for (int i = 0; i < selling.Count; i++)
+                references[i] = new TradingItemReference(selling[i].Item, selling[i].Count, 0);
 
             var finished = new TaskCompletionSource<IResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-            session.ConfirmSell(trader.Id, references, total, result => finished.TrySetResult(result));
+            session.ConfirmSell(trader.Id, references, total, (Action<IResult>)(result => finished.TrySetResult(result)));
             IResult outcome = await finished.Task;
 
             if (outcome == null || !outcome.Succeed)
@@ -421,7 +463,7 @@ namespace Flogger
             }
 
             foreach (Sale sale in selling)
-                trader.Info.SetSoldToTraderItem(sale.Item.TemplateId.ToString(), sale.Count);
+                trader.Info.SetSoldToTraderItem(sale.Item.StringTemplateId, sale.Count);
 
             Singleton<GUISounds>.Instance?.PlayUISound(EUISoundType.TradeOperationComplete);
             done.Add($"{(selling.Count == 1 ? selling[0].Name : $"{selling.Count} items")} sold to {trader.LocalizedName} for {Money(total, trader)}");
@@ -429,13 +471,42 @@ namespace Flogger
 
         private static async Task ListOnFlea(RagFair ragFair, List<Sale> sales, Stash stash)
         {
-            var requirement = new BarterTemplate { _tpl = CurrencyUtil.ROUBLE_ID.ToString(), count = sales[0].ListPrice };
+            // SPT 5.0's server charges its own, higher listing fee unless the client told it the fee first. Tell it
+            // the game's own fee, the one Flogger compared with. Never a fee it couldn't work out (that would be 0).
+            if (sales.All(s => s.FeeKnown))
+                await ReportFee(sales);
+
+            var requirement = new BarterTemplate { _tpl = Market.WantedCurrency, count = sales[0].Ask };
             var finished = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            ragFair.AddOffer(false, sales.Select(s => s.Item.Id.ToString()).ToArray(), new[] { requirement }, () => finished.TrySetResult(true));
+            ragFair.AddOffer(false, new Il2CppStringArray(sales.Select(s => s.Item.Id.ToString()).ToArray()),
+                new Il2CppReferenceArray<BarterTemplate>(new[] { requirement }),
+                (Il2CppSystem.Action)(Action)(() => finished.TrySetResult(true)));
             await finished.Task;
 
             // AddOffer only says it's done, not whether it worked: the items leaving the inventory are the answer
             await WaitWhile(() => sales.Any(s => StillOwned(s.Item, stash)));
+        }
+
+        private const string FeeRoute = "/client/ragfair/offerfees";
+
+        // The server keeps it for the offer's first item and uses it when that offer arrives.
+        private static async Task ReportFee(List<Sale> sales)
+        {
+            try
+            {
+                string json = JsonSerializer.Serialize(new
+                {
+                    id = sales[0].Item.Id.ToString(),
+                    tpl = sales[0].Item.StringTemplateId,
+                    count = sales.Sum(s => s.Count),
+                    fee = sales.Sum(s => s.Fee)
+                });
+                await Wire.Post(FeeRoute, json, 10000);
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning($"Couldn't tell the server the flea fee, so it charges its own: {e.Message}");
+            }
         }
 
         private static async Task WaitWhile(Func<bool> condition)
@@ -453,31 +524,34 @@ namespace Flogger
         {
             // GetRootItem() stops at the grid an item sits in, so walk every parent. By id, in case the screen
             // holds its own copy.
-            if (item.Id != stash.Id && item.GetAllParentItems().Any(parent => parent.Id == stash.Id))
+            string stashId = stash.Id.ToString();
+            if (item.Id.ToString() != stashId && Parents(item).Any(parent => parent.Id.ToString() == stashId))
                 return true;
 
             Item equipment = PlayerEquipment;
             if (equipment == null)
                 return false;
-            if (item.CurrentAddress?.Container?.ParentItem?.Id == equipment.Id)
+            string equipmentId = equipment.Id.ToString();
+            Item holder = item.CurrentAddress?.Container?.ParentItem;
+            if (holder != null && holder.Id.ToString() == equipmentId)
                 return true;
-            return item.CurrentAddress is GridItemAddress && item.GetAllParentItems().Any(parent => parent.Id == equipment.Id);
+            return Il2Cpp.Is<GridItemAddress>(item.CurrentAddress) && Parents(item).Any(parent => parent.Id.ToString() == equipmentId);
         }
 
         public static double Roubles(Stash stash)
         {
-            return stash?.GetAllItems().Where(i => i.TemplateId == CurrencyUtil.ROUBLE_ID).Sum(i => (double)i.StackObjectsCount) ?? 0d;
+            return stash == null ? 0d : FleaValue.AllItems(stash).Where(i => i.StringTemplateId == Currency.Rouble).Sum(i => (double)i.StackObjectsCount);
         }
 
         private static void Report(List<string> done, List<string> problems)
         {
             foreach (string line in done)
-                NotificationManager.DisplayMessageNotification(line);
+                Tell(line);
 
             foreach (string line in problems.Take(3))
-                NotificationManager.DisplayWarningNotification("Not sold - " + line);
+                Warn("Not sold - " + line);
             if (problems.Count > 3)
-                NotificationManager.DisplayWarningNotification($"...and {problems.Count - 3} more not sold, see BepInEx\\LogOutput.log.");
+                Warn($"...and {problems.Count - 3} more not sold, see BepInEx\\LogOutput.log.");
 
             foreach (string line in problems)
                 Plugin.Log.LogInfo("Not sold - " + line);
@@ -496,6 +570,35 @@ namespace Flogger
         public static string Money(double roubles)
         {
             return Number(roubles) + " ₽";
+        }
+
+        // an amount of the money flea listings ask for
+        public static string AskMoney(int amount)
+        {
+            return Money(amount, Market.WantedCurrency);
+        }
+
+        // roubles, shown about in the money flea listings ask for
+        public static string FleaMoney(double roubles)
+        {
+            string currency = Market.WantedCurrency;
+            double rate = Market.RoublesPer(currency);
+            return rate > 1d ? Money((int)Math.Round(roubles / rate), currency) : Money(roubles);
+        }
+
+        // what a trader pays, in its own currency
+        public static string Money(TraderBid bid)
+        {
+            return Money(bid.Amount, bid.Currency);
+        }
+
+        public static string Money(int amount, string currency)
+        {
+            if (currency == Currency.Dollar)
+                return "$" + Number(amount);
+            if (currency == Currency.Euro)
+                return "€" + Number(amount);
+            return Money((double)amount);
         }
 
         private static string Money(int amount, Trader trader)

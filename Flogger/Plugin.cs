@@ -2,16 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Threading.Tasks;
 using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Logging;
+using BepInEx.Unity.IL2CPP;
+using BepInEx.Unity.IL2CPP.Configuration;
+using EFT;
 using EFT.Communications;
 using EFT.InventoryLogic;
 using EFT.UI;
 using EFT.UI.DragAndDrop;
 using EFT.UI.Ragfair;
 using HarmonyLib;
+using Il2CppInterop.Runtime.Injection;
 using UnityEngine;
 using UnityEngine.EventSystems;
 
@@ -22,6 +25,14 @@ namespace Flogger
         WhoeverPaysMost,
         TradersOnly,
         FleaOnly
+    }
+
+    // What the player wants to be paid in
+    public enum PayIn
+    {
+        Roubles,
+        Dollars,
+        Euros
     }
 
     public enum FleaRefused
@@ -54,18 +65,33 @@ namespace Flogger
         public int? Order;
     }
 
+    // BasePlugin has no Update on SPT 5.0, so this injected component runs the per-frame work.
+    internal class Runner : MonoBehaviour
+    {
+        public Runner(IntPtr pointer) : base(pointer)
+        {
+        }
+
+        private void Update()
+        {
+            Plugin.Tick();
+        }
+    }
+
     [BepInPlugin(Guid, Name, Version)]
-    [BepInDependency("com.SPT.core", BepInDependency.DependencyFlags.HardDependency)]
-    public class Plugin : BaseUnityPlugin
+    [BepInDependency("com.sptushonka.core", BepInDependency.DependencyFlags.HardDependency)]
+    public class Plugin : BasePlugin
     {
         public const string Guid = "com.fums.flogger";
         public const string Name = "Fums-Flogger";
         public const string Version = "1.1.4";
 
-        internal static ManualLogSource Log;
+        internal static new ManualLogSource Log;
 
         internal static ConfigEntry<bool> Enabled;
         internal static ConfigEntry<SellTo> Where;
+        internal static ConfigEntry<PayIn> PaidIn;
+        internal static ConfigEntry<bool> OnlyPaidIn;
         internal static ConfigEntry<int> FleaMargin;
         internal static ConfigEntry<int> ListingShare;
         internal static ConfigEntry<SellSpeed> Speed;
@@ -81,9 +107,15 @@ namespace Flogger
         private static readonly ConfigurationManagerAttributes MarginShown = Shown(60);
         private static MethodInfo _rebuild;
         private static object _configManager;
-        private bool _patched;
+        private static bool _patched;
 
-        internal static bool BetterFlea => FleaValue.HasBetterFlea || BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey("com.fums.betterflea.client");
+        // Better Flea's client: its current GUID, and the one older versions had.
+        internal static bool BetterFlea => FleaValue.HasBetterFlea || HasPlugin("com.fums.betterflea") || HasPlugin("com.fums.betterflea.client");
+
+        private static bool HasPlugin(string guid)
+        {
+            return IL2CPPChainloader.Instance?.Plugins != null && IL2CPPChainloader.Instance.Plugins.ContainsKey(guid);
+        }
 
         internal static int ListingPercent
         {
@@ -130,8 +162,8 @@ namespace Flogger
             MarginShown.Browsable = margin;
             try
             {
-                if (_configManager == null
-                    && BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue("com.bepis.bepinex.configurationmanager", out PluginInfo info) && info.Instance != null)
+                if (_configManager == null && IL2CPPChainloader.Instance?.Plugins != null
+                    && IL2CPPChainloader.Instance.Plugins.TryGetValue("com.bepis.bepinex.configurationmanager", out PluginInfo info) && info.Instance != null)
                 {
                     _configManager = info.Instance;
                     _rebuild = AccessTools.Method(info.Instance.GetType(), "BuildSettingList");
@@ -144,9 +176,9 @@ namespace Flogger
             }
         }
 
-        private void Awake()
+        public override void Load()
         {
-            Log = Logger;
+            Log = base.Log;
 
             Enabled = Config.Bind("1. General", "Enabled", true,
                 new ConfigDescription("Turn Quick sell on or off, both the menu entry and the key.",
@@ -155,6 +187,12 @@ namespace Flogger
                 new ConfigDescription("WhoeverPaysMost: the flea or the best trader, whichever gives more money. "
                     + "TradersOnly / FleaOnly: never use the other one.",
                     null, Shown(90)));
+            PaidIn = Config.Bind("1. General", "Currency", PayIn.Roubles,
+                new ConfigDescription("What flea listings ask for: roubles, dollars or euros. The price is worked out "
+                    + "in roubles, then turned into dollars or euros at the game's own exchange rate, the one the flea "
+                    + "values money at. Something worth less than one dollar or euro can't be listed in it. "
+                    + "Traders pay in their own currency unless 'Only traders who pay in this currency' is on.",
+                    null, Shown(85)));
             Speed = Config.Bind("1. General", "Sell speed (Better Flea)", SellSpeed.NearInstant,
                 new ConfigDescription("How fast Better Flea sells a Quick sell listing, and so what it asks. "
                     + "NearInstant: 85% of the flea value, sells in seconds. Fast: 90%, within about a minute. "
@@ -180,6 +218,11 @@ namespace Flogger
                     + "turned down). Ask: show why and ask before selling it to the best trader. "
                     + "SellToTrader: sell it to the best trader without asking. KeepIt: keep it.",
                     null, Shown(50)));
+            OnlyPaidIn = Config.Bind("1. General", "Only traders who pay in this currency", false,
+                new ConfigDescription("Skip traders who would pay in a different currency from the one set in "
+                    + "Currency: for example Peacekeeper, who pays in dollars, or a modded trader who pays in dollars "
+                    + "or euros. Off: any trader can buy, whatever they pay in.",
+                    null, Shown(45)));
             IncludeFence = Config.Bind("1. General", "Include Fence", true,
                 new ConfigDescription("Let Fence buy things when he pays the most.", null, Shown(40)));
             SellKey = Config.Bind("1. General", "Quick sell key", new KeyboardShortcut(KeyCode.Space),
@@ -201,22 +244,25 @@ namespace Flogger
             var harmony = new Harmony(Guid);
             try
             {
+                ClassInjector.RegisterTypeInIl2Cpp<Runner>();
                 Menu.Apply(harmony);
             }
             catch (Exception e)
             {
                 harmony.UnpatchSelf();
-                Logger.LogError($"{Name} {Version} could not patch the item menu, Quick sell is off: {e}");
+                Log.LogError($"{Name} {Version} could not patch the item menu, Quick sell is off: {e}");
                 return;
             }
 
             _patched = true;
             ShowSettings();
-            Logger.LogInfo($"{Name} {Version} loaded.");
+            AddComponent<Runner>();
+            Log.LogInfo($"{Name} {Version} loaded.");
         }
 
-        private void Update()
+        internal static void Tick()
         {
+            MainThread.Pump();
             if (_patched)
                 Menu.Update();
         }
@@ -241,7 +287,7 @@ namespace Flogger
                     return single;
 
                 var selected = ((IEnumerable<Item>)_getItems.Invoke(null, null)).ToList();
-                return selected.Contains(clicked) ? selected : single;
+                return selected.Any(s => Il2Cpp.Same(s, clicked)) ? selected : single;
             }
             catch (Exception e)
             {
@@ -255,7 +301,10 @@ namespace Flogger
             if (!_looked)
             {
                 _looked = true;
-                Type controller = AccessTools.TypeByName("UIFixes.MultiSelectController");
+                // Not AccessTools.TypeByName: on SPT 5.0 it scans every assembly and fills the log with warnings.
+                Type controller = AppDomain.CurrentDomain.GetAssemblies()
+                    .Select(a => a.GetType("UIFixes.MultiSelectController", false))
+                    .FirstOrDefault(t => t != null);
                 if (controller != null)
                 {
                     _getCount = AccessTools.Method(controller, "GetCount");
@@ -279,24 +328,42 @@ namespace Flogger
         private static Item _hovered;
         private static float _nextUpdate;
 
-        private static Sprite Icon => EFTHardSettings.Instance?.StaticIcons?.GetBigCurrencySign(CurrencyUtil.ROUBLE_ID);
+        // Each hook logs once the first time it really runs, so a log shows the game still calls it.
+        private static readonly HashSet<string> Seen = new HashSet<string>();
+
+        private static void Hit(string hook)
+        {
+            if (Seen.Add(hook))
+                Plugin.Log.LogInfo($"Hook working: {hook}");
+        }
+
+        private static Sprite Icon => EFTHardSettings.Instance?.StaticIcons?.GetBigCurrencySign(Currency.RoubleId);
+
+        // Each method is looked up exactly and refused if it's missing, so a game update can't patch the wrong one.
+        private static MethodInfo Find(Type type, string name, Type[] args)
+        {
+            MethodInfo method = args == null
+                ? type.GetMethod(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+                : type.GetMethod(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, null, args, null);
+            return method ?? throw new MissingMethodException(type.FullName, name);
+        }
 
         public static void Apply(Harmony harmony)
         {
-            var target = AccessTools.Method(typeof(ItemUiContext), nameof(ItemUiContext.GetItemContextInteractions),
-                             new[] { typeof(ItemContext), typeof(Action) })
-                         ?? throw new MissingMethodException(nameof(ItemUiContext), nameof(ItemUiContext.GetItemContextInteractions));
+            // SPT 5.0's game builds the menu from the item context alone (4.1 also took a close action).
+            var target = Find(typeof(ItemUiContext), nameof(ItemUiContext.GetItemContextInteractions), new[] { typeof(ItemContext) });
             harmony.Patch(target, postfix: new HarmonyMethod(typeof(Menu), nameof(Postfix)));
 
             try
             {
-                var button = AccessTools.Method(typeof(InteractionButtonsContainer), nameof(InteractionButtonsContainer.CreateContextButton),
+                var button = Find(typeof(InteractionButtonsContainer), nameof(InteractionButtonsContainer.CreateContextButton),
                     new[]
                     {
                         typeof(string), typeof(string), typeof(SimpleContextMenuButton), typeof(RectTransform), typeof(Sprite),
-                        typeof(Action), typeof(Action), typeof(bool), typeof(bool)
+                        typeof(Il2CppSystem.Action), typeof(Il2CppSystem.Action), typeof(bool), typeof(bool)
                     });
-                var dynamic = AccessTools.Method(typeof(InteractionButtonsContainer), nameof(InteractionButtonsContainer.CreateDynamicContextButton));
+                var dynamic = Find(typeof(InteractionButtonsContainer), nameof(InteractionButtonsContainer.CreateDynamicContextButton),
+                    new[] { typeof(DynamicContextInteraction) });
                 harmony.Patch(button, postfix: new HarmonyMethod(typeof(Menu), nameof(ButtonPostfix)));
                 harmony.Patch(dynamic, postfix: new HarmonyMethod(typeof(Menu), nameof(DynamicPostfix)));
             }
@@ -307,7 +374,11 @@ namespace Flogger
 
             try
             {
-                harmony.Patch(AccessTools.Method(typeof(ItemView), nameof(ItemView.OnPointerEnter)),
+                // Stash items are GridItemViews, which have their own OnPointerEnter; on SPT 5.0 the base one may never
+                // run under it, so both are hooked (a repeat hover of the same item is skipped).
+                harmony.Patch(Find(typeof(ItemView), nameof(ItemView.OnPointerEnter), new[] { typeof(PointerEventData) }),
+                    postfix: new HarmonyMethod(typeof(Menu), nameof(HoverPostfix)));
+                harmony.Patch(Find(typeof(GridItemView), nameof(GridItemView.OnPointerEnter), new[] { typeof(PointerEventData) }),
                     postfix: new HarmonyMethod(typeof(Menu), nameof(HoverPostfix)));
             }
             catch (Exception e)
@@ -317,8 +388,12 @@ namespace Flogger
 
             try
             {
-                MethodInfo click = typeof(ItemView).GetInterfaceMap(typeof(IPointerClickHandler)).TargetMethods[0];
-                harmony.Patch(click, prefix: new HarmonyMethod(typeof(Menu), nameof(ClickPrefix)));
+                // On SPT 5.0 a patch on ItemView's IPointerClickHandler.OnPointerClick never runs: the interop's
+                // wrapper only names the interface's method, so the patch lands there and not on ItemView's own code.
+                // The click goes on to OnClick, which stash items (GridItemView) override and gear slots inherit.
+                var args = new[] { typeof(PointerEventData.InputButton), typeof(Vector2), typeof(bool) };
+                harmony.Patch(Find(typeof(ItemView), nameof(ItemView.OnClick), args), prefix: new HarmonyMethod(typeof(Menu), nameof(ClickPrefix)));
+                harmony.Patch(Find(typeof(GridItemView), nameof(GridItemView.OnClick), args), prefix: new HarmonyMethod(typeof(Menu), nameof(ClickPrefix)));
             }
             catch (Exception e)
             {
@@ -327,23 +402,37 @@ namespace Flogger
         }
 
         // Key + left click sells to a trader, key + right click lists on the flea.
-        private static bool ClickPrefix(ItemView __instance, PointerEventData eventData)
+        // On SPT 5.0 an exception escaping a prefix stops the game's own click, so nothing here may throw.
+        private static bool ClickPrefix(ItemView __instance, PointerEventData.InputButton button, MethodBase __originalMethod)
         {
-            bool left = eventData.button == PointerEventData.InputButton.Left;
-            if (!left && eventData.button != PointerEventData.InputButton.Right)
-                return true;
-            if (!Plugin.Enabled.Value || Market.InRaid || !Plugin.SellKey.Value.IsPressed())
-                return true;
+            bool left;
+            Item item;
+            try
+            {
+                Hit($"item click ({__originalMethod?.DeclaringType?.Name})");
+                if (__instance == null)
+                    return true;
+                left = button == PointerEventData.InputButton.Left;
+                if (!left && button != PointerEventData.InputButton.Right)
+                    return true;
+                if (!Plugin.Enabled.Value || Market.InRaid || !Keys.IsPressed(Plugin.SellKey.Value))
+                    return true;
 
-            Item item = __instance.Item;
-            if (item == null || __instance.ItemContext?.ViewType != EItemViewType.Inventory)
+                item = __instance.Item;
+                if (item == null || __instance.ItemContext == null || __instance.ItemContext.ViewType != EItemViewType.Inventory)
+                    return true;
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning($"Couldn't read the click: {e.Message}");
                 return true;
+            }
 
             try
             {
                 string why = QuickSeller.Unsellable(item, QuickSeller.PlayerStash, QuickSeller.PlayerController, true);
                 if (why != null)
-                    NotificationManager.DisplayWarningNotification($"Can't Quick sell {QuickSeller.Name(item)}: {why}");
+                    QuickSeller.Warn($"Can't Quick sell {QuickSeller.Name(item)}: {why}");
                 else
                     QuickSeller.Sell(Selection.For(item), left ? SellTo.TradersOnly : SellTo.WhoeverPaysMost, !left);
             }
@@ -354,11 +443,11 @@ namespace Flogger
             return false;
         }
 
-        private static void Postfix(ItemUiContext __instance, ItemContext itemContext, Action closeAction,
-            ContextInteractions<EItemInfoButton> __result)
+        private static void Postfix(ItemUiContext __instance, ItemContext itemContext, ContextInteractions<EItemInfoButton> __result)
         {
             try
             {
+                Hit("item menu");
                 Item item = itemContext?.Item;
                 if (!Plugin.Enabled.Value || !Plugin.InMenu.Value || __result == null || item == null || Market.InRaid)
                     return;
@@ -375,16 +464,33 @@ namespace Flogger
                     return;
                 }
 
-                foreach (var old in __result.DynamicInteractions.Where(d => d.Id == EntryId).ToList())
-                    __result.RemoveDynamicInteraction(old.Key);
+                var dynamic = __result._dynamicInteractions;
+                if (dynamic != null)
+                {
+                    var stale = new List<string>();
+                    foreach (var pair in dynamic)
+                    {
+                        if (pair.Value != null && pair.Value.Id == EntryId)
+                            stale.Add(pair.Key);
+                    }
+                    foreach (string key in stale)
+                        __result.RemoveDynamicInteraction(key);
+                }
 
-                Action close = closeAction ?? __instance.ContextMenu.Close;
-                __result.method_2(EntryId, Caption(item), () =>
+                ItemUiContext context = __instance;
+                __result.AddDynamicInteraction(EntryId, Caption(item), (Il2CppSystem.Action)(Action)(() =>
                 {
                     var items = Selection.For(item);
-                    close();
+                    try
+                    {
+                        context.ContextMenu?.Close();
+                    }
+                    catch (Exception e)
+                    {
+                        Plugin.Log.LogWarning($"Couldn't close the menu: {e.Message}");
+                    }
                     QuickSeller.Sell(items, Plugin.Where.Value);
-                }, Icon);
+                }), Icon, null, null);
             }
             catch (Exception e)
             {
@@ -394,16 +500,31 @@ namespace Flogger
 
         private static void Hidden(Item item, string why)
         {
-            if (Explained.Add(item.TemplateId + why.Split('(')[0]))
+            if (Explained.Add(item.StringTemplateId + why.Split('(')[0]))
                 Plugin.Log.LogInfo($"No Quick sell for {QuickSeller.Name(item)}: {why}");
         }
 
         private static void ButtonPostfix(string key, SimpleContextMenuButton __result)
         {
-            if (key == nameof(EItemInfoButton.Inspect) || key == nameof(EItemInfoButton.Examine))
-                _inspect = __result.Transform;
-            else if (key == nameof(EItemInfoButton.AddToWishlist) || key == nameof(EItemInfoButton.RemoveFromWishlist))
-                _wishlist = __result.Transform;
+            try
+            {
+                if (__result == null)
+                    return;
+                if (key == nameof(EItemInfoButton.Inspect) || key == nameof(EItemInfoButton.Examine))
+                {
+                    Hit("menu buttons (Inspect found)");
+                    _inspect = __result.Transform;
+                }
+                else if (key == nameof(EItemInfoButton.AddToWishlist) || key == nameof(EItemInfoButton.RemoveFromWishlist))
+                {
+                    Hit("menu buttons (Wishlist found)");
+                    _wishlist = __result.Transform;
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogWarning($"Couldn't read a menu button: {e.Message}");
+            }
         }
 
         // Dynamic entries are added last; move Quick sell under Inspect or Wishlist per the setting. For Bottom it
@@ -411,48 +532,69 @@ namespace Flogger
         // button grid has no room for the price, so it's left out there.
         private static void DynamicPostfix(InteractionButtonsContainer __instance, DynamicContextInteraction interaction)
         {
-            RectTransform container = __instance._buttonsContainer;
-            if (container == null || container.childCount == 0)
-                return;
-
-            if (interaction?.Id != EntryId)
+            try
             {
-                if (Plugin.MenuPosition.Value == MenuSpot.Bottom && _entry != null && _entry.parent == container)
-                    _entry.SetAsLastSibling();
-                return;
+                Hit("menu entries");
+                RectTransform container = __instance._buttonsContainer;
+                if (!Alive(container) || container.childCount == 0)
+                    return;
+
+                if (interaction == null || interaction.Id != EntryId)
+                {
+                    if (Plugin.MenuPosition.Value == MenuSpot.Bottom && In(_entry, container))
+                        _entry.SetAsLastSibling();
+                    return;
+                }
+
+                Transform entry = container.GetChild(container.childCount - 1);
+                _entry = entry;
+                if (Alive(__instance.GetComponentInParent<ItemSpecificationPanel>()))
+                {
+                    entry.gameObject.SetActive(false);
+                    return;
+                }
+
+                Sprite icon = interaction.Icon;
+                foreach (UnityEngine.UI.Image image in entry.GetComponentsInChildren<UnityEngine.UI.Image>())
+                {
+                    if (icon != null && image.sprite != null && Il2Cpp.Same(image.sprite, icon))
+                        image.preserveAspect = true;
+                }
+
+                switch (Plugin.MenuPosition.Value)
+                {
+                    case MenuSpot.UnderInspect:
+                        if (In(_inspect, container) && !Il2Cpp.Same(entry, _inspect))
+                            entry.SetSiblingIndex(_inspect.GetSiblingIndex() + 1);
+                        break;
+                    case MenuSpot.UnderWishlist:
+                        if (In(_wishlist, container) && !Il2Cpp.Same(entry, _wishlist))
+                            entry.SetSiblingIndex(_wishlist.GetSiblingIndex() + 1);
+                        break;
+                }
             }
-
-            Transform entry = container.GetChild(container.childCount - 1);
-            _entry = entry;
-            if (__instance.GetComponentInParent<ItemSpecificationPanel>() != null)
+            catch (Exception e)
             {
-                entry.gameObject.SetActive(false);
-                return;
-            }
-
-            foreach (UnityEngine.UI.Image image in entry.GetComponentsInChildren<UnityEngine.UI.Image>())
-            {
-                if (image.sprite != null && image.sprite == interaction.Icon)
-                    image.preserveAspect = true;
-            }
-
-            switch (Plugin.MenuPosition.Value)
-            {
-                case MenuSpot.UnderInspect:
-                    if (_inspect != null && _inspect.parent == container && entry != _inspect)
-                        entry.SetSiblingIndex(_inspect.GetSiblingIndex() + 1);
-                    break;
-                case MenuSpot.UnderWishlist:
-                    if (_wishlist != null && _wishlist.parent == container && entry != _wishlist)
-                        entry.SetSiblingIndex(_wishlist.GetSiblingIndex() + 1);
-                    break;
+                Plugin.Log.LogWarning($"Couldn't place Quick sell in the menu: {e.Message}");
             }
         }
 
-        private static void HoverPostfix(ItemView __instance)
+        // A Unity object that still exists: a cached button may have been destroyed with its menu since.
+        private static bool Alive(UnityEngine.Object obj)
         {
-            Item item = __instance.Item;
-            if (item == null || item == _hovered || !Plugin.Enabled.Value || !Plugin.PriceInMenu.Value
+            return obj != null && obj.Pointer != IntPtr.Zero && obj;
+        }
+
+        private static bool In(Transform child, Transform container)
+        {
+            return Alive(child) && Il2Cpp.Same(child.parent, container);
+        }
+
+        private static void HoverPostfix(ItemView __instance, MethodBase __originalMethod)
+        {
+            Hit($"hover ({__originalMethod?.DeclaringType?.Name})");
+            Item item = __instance?.Item;
+            if (item == null || Il2Cpp.Same(item, _hovered) || !Plugin.Enabled.Value || !Plugin.PriceInMenu.Value
                 || Plugin.Where.Value == SellTo.TradersOnly || Market.InRaid)
                 return;
 
@@ -546,16 +688,16 @@ namespace Flogger
 
                 if (last == null)
                     return plain;
-                string locked = last.FleaLocked ? $", flea locked ~{QuickSeller.Money(last.FleaNet)}" : "";
+                string locked = last.FleaLocked ? $", flea locked ~{QuickSeller.FleaMoney(last.FleaNet)}" : "";
                 if (total <= 0d)
                     return !last.HasTrader && !last.FleaPossible ? $"Quick sell (can't be sold{locked})" : plain;
                 return last.ToFlea
-                    ? $"Quick sell (flea ~{QuickSeller.Money(total)})"
-                    : $"Quick sell ({last.Trader.Trader.LocalizedName} {QuickSeller.Money(total)}{locked})";
+                    ? $"Quick sell (flea ~{QuickSeller.FleaMoney(total)})"
+                    : $"Quick sell ({last.Trader.Trader.LocalizedName} {QuickSeller.Money(last.Trader)}{locked})";
             }
             catch (Exception e)
             {
-                Plugin.Log.LogWarning($"Couldn't price {item.TemplateId} for the menu: {e.Message}");
+                Plugin.Log.LogWarning($"Couldn't price {item.StringTemplateId} for the menu: {e.Message}");
                 return plain;
             }
         }

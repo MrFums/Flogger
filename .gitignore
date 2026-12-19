@@ -1,6 +1,7 @@
 # Build output
 bin/
 obj/
+out/
 dist/
 
 # Editor settings
@@ -12,3 +13,10 @@ dist/
 spt-path.txt
 Flogger Files/
 Assets/
+
+# Throwaway test used to check the IL2CPP port, never shipped
+Spike/
+
+# Local only (SPT 5.0 port): debug symbols, local SPT path, throwaway test folders
+*.pdb
+Probe/

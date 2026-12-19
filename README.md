@@ -21,7 +21,7 @@ Flogger also works without either mod, using the normal flea prices.
 ![Selling a backpack and everything in it](imageExamples/FloggerBackpack.gif)
 
 ## Install
-SPT 4.1.x, client only. Extract the zip into your SPT folder. It goes to `BepInEx\plugins\Flogger`.
+SPT 5.0, client only. Extract the zip into your SPT folder. It goes to `BepInEx\plugins\Flogger`.
 
 To remove it, delete that folder. Don't install it on a Fika headless client.
 
@@ -29,18 +29,20 @@ To remove it, delete that folder. Don't install it on a Fika headless client.
 Press **F12** in game > Fums-Flogger.
 
 - **Sell to**: whoever pays most, traders only, or flea only.
+- **Currency**: what flea listings ask for: roubles (default), dollars or euros, at the game's own exchange rate.
 - **Sell speed** (only shown with Better Flea): Near instant (85%), Fast (90%), Normal (100%), Max profit (110%), or Custom.
 - **Flea listing price**: a % slider, used without Better Flea or when Sell speed is Custom.
 - **Flea must pay this much more**: 10% by default. Not used with Better Flea on Near instant, since those listings sell within seconds.
 - **If the flea cannot take an item**: ask, sell it to a trader, or keep it.
+- **Only traders who pay in this currency**: skip traders who pay in another currency, such as Peacekeeper or a modded trader who pays in dollars. Off by default.
 - **Include Fence** and **show where it goes in the menu**.
 - **Quick sell key**: hold it (Space by default) and left click an item to sell it to the best trader, or right click to list it on the flea. If the flea can't take it, you get the same question as from the menu.
 - **Show Quick sell in the item menu**: turn it off to only use the key.
 - **Quick sell position in the item menu**: under Inspect (default), under Add to wishlist, or at the bottom, so a click meant for Open can't sell a whole box.
 
 ## Compatibility
-- Better Flea 2.3.0 or newer for its prices. Older versions work, but Flogger uses the normal flea prices.
-- Works with Price Index and UI Fixes.
+- Better Flea 3.0.0 or newer (the SPT 5.0 version) for its prices. Without it, Flogger uses the normal flea prices.
+- Works with Price Index. UI Fixes multi-selections are untested on SPT 5.0.
 - No known incompatibilities. Not tested with Fika.
 
 ## Reporting issues
