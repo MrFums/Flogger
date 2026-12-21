@@ -1,14 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 for SPT 5.0
 
 - New setting **Currency**: flea listings ask for roubles (default), dollars or euros. The price is worked out in roubles as before, then turned into dollars or euros at the game's own exchange rate, the one the flea values money at, so the listing is worth the same and pays the same fee. Something worth less than one dollar or euro isn't listed in it. Thanks to mattpsvreis for the idea (PR #5).
 - New setting **Only traders who pay in this currency** (off by default): traders who would pay in another currency are skipped, for example Peacekeeper, or a modded trader who pays in dollars or euros (issue #4).
 - Trader prices show in the currency the trader pays in, in the menu and in the question asked when the flea can't take an item. They were shown as their value in roubles, so a trader who pays in dollars looked like it paid in roubles.
-
-## 1.1.4 for SPT 5.0
-
-- Built for SPT 5.0. Same features as 1.1.4 for SPT 4.1.
+- Built for SPT 5.0: everything in 1.1.4 for SPT 4.1, plus the above.
 - The Quick sell key works only while the game window is in front, so a key held in another window never sells anything.
 - Better Flea's client is recognised by its current name too, so the Sell speed setting shows whenever Better Flea is installed.
 - Flea listings cost the fee Flogger shows. SPT 5.0's server charged its own, higher fee (1.5 to 2.6 times as much) for listings made without the game's add-offer window, so the flea could win a comparison it shouldn't. Flogger now tells the server the game's own fee before listing.
