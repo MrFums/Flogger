@@ -84,7 +84,7 @@ namespace Flogger
     {
         public const string Guid = "com.fums.flogger";
         public const string Name = "Fums-Flogger";
-        public const string Version = "1.2.0";
+        public const string Version = "1.2.1";
 
         internal static new ManualLogSource Log;
 

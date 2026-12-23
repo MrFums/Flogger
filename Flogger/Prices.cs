@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Tasks;
@@ -11,6 +12,7 @@ using EFT.InventoryLogic;
 using EFT.Trading;
 using EFT.UI.Ragfair;
 using EFT;
+using Il2CppInterop.Runtime;
 using UnityEngine;
 
 namespace Flogger
@@ -53,7 +55,36 @@ namespace Flogger
 
         public static IEftSession Session => Singleton<ClientApplication<IEftSession>>.Instance?.GetClientBackEndSession();
 
-        public static bool InRaid => Singleton<GameWorld>.Instantiated && !Il2Cpp.Is<HideoutGameWorld>(Singleton<GameWorld>.Instance);
+        // The hideout and a visit to a trader are game worlds too, not raids. The game keeps the trader's world as the
+        // current one after you leave, until the next raid. Their type alone doesn't tell: with Fika installed they come
+        // out as plain ClientLocalGameWorlds, so the world is also compared with the ones the game's own controllers hold.
+        public static bool InRaid
+        {
+            get
+            {
+                if (!Singleton<GameWorld>.Instantiated)
+                    return false;
+                GameWorld world = Singleton<GameWorld>.Instance;
+                if (world == null || Il2Cpp.Is<HideoutGameWorld>(world) || Il2Cpp.Is<NarrateGameWorld>(world))
+                    return false;
+
+                TarkovApplication app = Singleton<ClientApplication<IEftSession>>.Instance?.TryCast<TarkovApplication>();
+                return !Il2Cpp.Same(world, app?.HideoutControllerAccess?._hideoutGameLoader?._hideoutGameWorld)
+                       && world.Pointer != TraderWorld(app?.NarrateControllerAccess);
+            }
+        }
+
+        // Read by its pointer: the field says NarrateGameWorld, which isn't what it holds with Fika installed.
+        private static IntPtr TraderWorld(TarkovApplication.NarrateController visits)
+        {
+            if (visits == null)
+                return IntPtr.Zero;
+            if (_traderWorldField == IntPtr.Zero)
+                _traderWorldField = IL2CPP.GetIl2CppField(Il2CppClassPointerStore<TarkovApplication.NarrateController>.NativeClassPtr, "_gameWorld");
+            return Marshal.ReadIntPtr(visits.Pointer + (int)IL2CPP.il2cpp_field_get_offset(_traderWorldField));
+        }
+
+        private static IntPtr _traderWorldField;
 
         public static RagFair OpenFlea
         {

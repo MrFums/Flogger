@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1 for SPT 5.0
+
+- Quick sell no longer disappears after visiting a trader. The game keeps the trader's scene loaded after you leave, and Flogger took it for a raid, so the menu entry, the Quick sell key and trader prices stayed off until the next raid or a restart.
+
 ## 1.2.0 for SPT 5.0
 
 - New setting **Currency**: flea listings ask for roubles (default), dollars or euros. The price is worked out in roubles as before, then turned into dollars or euros at the game's own exchange rate, the one the flea values money at, so the listing is worth the same and pays the same fee. Something worth less than one dollar or euro isn't listed in it. Thanks to mattpsvreis for the idea (PR #5).
