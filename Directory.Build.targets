@@ -1,0 +1,17 @@
+<Project>
+
+  <PropertyGroup>
+    <DefineConstants Condition="'$(SptIs5)' == 'true'">$(DefineConstants);SPT5</DefineConstants>
+    <DefineConstants Condition="'$(SptIs41)' == 'true'">$(DefineConstants);SPT41</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="**/*.Spt41.cs" Condition="'$(SptIs5)' == 'true'" />
+    <Compile Remove="**/*.Spt5.cs" Condition="'$(SptIs41)' == 'true'" />
+  </ItemGroup>
+
+  <Target Name="CheckSpt" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(SptIs5)' != 'true' And '$(SptIs41)' != 'true'" Text="-p:Spt takes 5.0 or 4.1, not '$(Spt)'." />
+    <Error Condition="'$(SPTPath)' == ''" Text="Put your SPT $(Spt) folder in $([System.IO.Path]::GetFileName('$(SptPathFile)')), or build with -p:SPTPath=&quot;C:\path\to\SPT&quot;" />
+  </Target>
+
+</Project>

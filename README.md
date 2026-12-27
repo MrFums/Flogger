@@ -21,7 +21,7 @@ Flogger also works without either mod, using the normal flea prices.
 ![Selling a backpack and everything in it](imageExamples/FloggerBackpack.gif)
 
 ## Install
-SPT 5.0, client only. Extract the zip into your SPT folder. It goes to `BepInEx\plugins\Flogger`.
+There's a zip for SPT 5.0 and one for SPT 4.1.x, so grab the one for your version. Client only. Extract it into your SPT folder. It goes to `BepInEx\plugins\Flogger`.
 
 To remove it, delete that folder. Don't install it on a Fika headless client.
 
@@ -41,9 +41,20 @@ Press **F12** in game > Fums-Flogger.
 - **Quick sell position in the item menu**: under Inspect (default), under Add to wishlist, or at the bottom, so a click meant for Open can't sell a whole box.
 
 ## Compatibility
-- Better Flea 3.0.0 or newer (the SPT 5.0 version) for its prices. Without it, Flogger uses the normal flea prices.
-- Works with Price Index. UI Fixes multi-selections are untested on SPT 5.0.
+- Better Flea for its prices: 3.0.0 or newer on SPT 5.0, 2.3.0 or newer on SPT 4.1. Without it, Flogger uses the normal flea prices.
+- Works with Price Index, and with UI Fixes on SPT 4.1. UI Fixes multi-selections are untested on SPT 5.0.
 - No known incompatibilities. Not tested with Fika.
+
+## Building
+It's one codebase for both versions of SPT. This builds both and puts the zips in `dist\5.0` and `dist\4.1`:
+
+```
+.\build.ps1
+```
+
+Put your SPT 5.0 folder in `spt-path.txt` and your SPT 4.1 folder in `spt41-path.txt` first. If you only want one, do `.\build.ps1 -Spt 4.1 -SPTPath D:\SPT`. You need the .NET 10 SDK, and the SPT 5.0 folder has to have been started once.
+
+In the code, `#if SPT5` is for 5.0 and `#else` is 4.1. Files ending in `.Spt5.cs` or `.Spt41.cs` are only in that build.
 
 ## Reporting issues
 Please report issues in my Discord thread on the SPT server [here](https://discord.com/channels/875684761291599922/1562201063535415536), in this mods issue section, or on [GitHub issues](https://github.com/MrFums/Flogger/issues).

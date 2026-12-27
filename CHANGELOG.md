@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.2.2
+
+One version number for SPT 4.1 and 5.0 from now on. They're still separate zips.
+
+**Both versions**
+
+- Quick sell isn't offered anymore on things you can't sell anywhere, like secure containers. The menu used to say "can't be sold, flea locked" with millions after it, which was never real money. They don't count towards the "lost to flea locks" number when you pick a bunch of items either. A full one still gets Quick sell, for the stuff inside.
+- The log's quiet now. Flogger was writing every sale to it, and on SPT 5.0 a bunch of "Hook working" lines I'd left in from testing.
+
+**5.0 only**
+
+- Fixed the flea getting stuck after a Quick sell: no categories, loading forever, and only a restart fixed it. It could happen if you'd used "Filter by item" on the flea earlier. Thanks to Sjzz114514 for the report and the logs (issue #6).
+
+**4.1 only**
+
+- New setting **Currency**: flea listings ask for roubles (default), dollars or euros. The price is worked out in roubles as before, then turned into dollars or euros at the game's own exchange rate, the one the flea values money at, so the listing is worth the same and pays the same fee. Something worth less than one dollar or euro isn't listed in it. Thanks to mattpsvreis for the idea (PR #5).
+- New setting **Only traders who pay in this currency** (off by default): traders who would pay in another currency are skipped, for example Peacekeeper, or a modded trader who pays in dollars or euros (issue #4).
+- Trader prices show in the currency the trader pays in, in the menu and in the question asked when the flea can't take an item. They were shown as their value in roubles, so a trader who pays in dollars looked like it paid in roubles.
+- Flea listings cost the fee Flogger shows. SPT's server charged its own fee, which can be much higher, for listings made without the game's add-offer window, so the flea could win a comparison it shouldn't. Flogger now tells the server the game's own fee before listing.
+- Quick sell no longer disappears after visiting a trader. The game keeps the trader's scene loaded after you leave, and Flogger took it for a raid, so the menu entry, the Quick sell key and trader prices stayed off until the next raid or a restart.
+- The Sell speed setting shows with newer versions of Better Flea's client too. It has a new name since, and Flogger only knew the old one.
+
 ## 1.2.1 for SPT 5.0
 
 - Quick sell no longer disappears after visiting a trader. The game keeps the trader's scene loaded after you leave, and Flogger took it for a raid, so the menu entry, the Quick sell key and trader prices stayed off until the next raid or a restart.

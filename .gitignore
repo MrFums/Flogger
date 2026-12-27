@@ -11,6 +11,7 @@ dist/
 
 # Local only: SPT install path, release notes, screenshots and the upload copy
 spt-path.txt
+spt41-path.txt
 Flogger Files/
 Assets/
 

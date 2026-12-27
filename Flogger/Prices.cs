@@ -1,9 +1,6 @@
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Runtime.InteropServices;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using System.Threading;
 using System;
@@ -12,7 +9,6 @@ using EFT.InventoryLogic;
 using EFT.Trading;
 using EFT.UI.Ragfair;
 using EFT;
-using Il2CppInterop.Runtime;
 using UnityEngine;
 
 namespace Flogger
@@ -42,9 +38,9 @@ namespace Flogger
         private const float RetryAfter = 10f;
         private const float MaxRetryAfter = 300f;
 
-        // Keyed by the trader object (its pointer), not its Id: after a raid the game makes new traders with the same Ids
+        // Keyed by the trader object, not its Id: after a raid the game makes new traders with the same Ids
         // and no price lists, and those must be asked for again.
-        private static readonly Dictionary<IntPtr, PriceLoad> Loads = new Dictionary<IntPtr, PriceLoad>();
+        private static readonly Dictionary<Ref, PriceLoad> Loads = new Dictionary<Ref, PriceLoad>();
 
         private sealed class PriceLoad
         {
@@ -56,8 +52,8 @@ namespace Flogger
         public static IEftSession Session => Singleton<ClientApplication<IEftSession>>.Instance?.GetClientBackEndSession();
 
         // The hideout and a visit to a trader are game worlds too, not raids. The game keeps the trader's world as the
-        // current one after you leave, until the next raid. Their type alone doesn't tell: with Fika installed they come
-        // out as plain ClientLocalGameWorlds, so the world is also compared with the ones the game's own controllers hold.
+        // current one after you leave, until the next raid. Their type alone doesn't always tell, so the world is also
+        // compared with the ones the game's own controllers hold.
         public static bool InRaid
         {
             get
@@ -65,26 +61,13 @@ namespace Flogger
                 if (!Singleton<GameWorld>.Instantiated)
                     return false;
                 GameWorld world = Singleton<GameWorld>.Instance;
-                if (world == null || Il2Cpp.Is<HideoutGameWorld>(world) || Il2Cpp.Is<NarrateGameWorld>(world))
+                if (world == null || Interop.Is<HideoutGameWorld>(world) || Interop.Is<NarrateGameWorld>(world))
                     return false;
 
                 TarkovApplication app = Singleton<ClientApplication<IEftSession>>.Instance?.TryCast<TarkovApplication>();
-                return !Il2Cpp.Same(world, app?.HideoutControllerAccess?._hideoutGameLoader?._hideoutGameWorld)
-                       && world.Pointer != TraderWorld(app?.NarrateControllerAccess);
+                return !Interop.IsMenuWorld(world, app);
             }
         }
-
-        // Read by its pointer: the field says NarrateGameWorld, which isn't what it holds with Fika installed.
-        private static IntPtr TraderWorld(TarkovApplication.NarrateController visits)
-        {
-            if (visits == null)
-                return IntPtr.Zero;
-            if (_traderWorldField == IntPtr.Zero)
-                _traderWorldField = IL2CPP.GetIl2CppField(Il2CppClassPointerStore<TarkovApplication.NarrateController>.NativeClassPtr, "_gameWorld");
-            return Marshal.ReadIntPtr(visits.Pointer + (int)IL2CPP.il2cpp_field_get_offset(_traderWorldField));
-        }
-
-        private static IntPtr _traderWorldField;
 
         public static RagFair OpenFlea
         {
@@ -113,7 +96,7 @@ namespace Flogger
         private static bool Settled(Trader trader)
         {
             return trader._supplyData != null
-                   || Loads.TryGetValue(trader.Pointer, out PriceLoad load) && !IsRunning(load) && Time.realtimeSinceStartup < load.RetryAt;
+                   || Loads.TryGetValue(Interop.Key(trader), out PriceLoad load) && !IsRunning(load) && Time.realtimeSinceStartup < load.RetryAt;
         }
 
         // Asks for every unlocked trader's price list that's missing, and waits for those already being asked for.
@@ -138,7 +121,7 @@ namespace Flogger
 
         private static IEnumerable<Trader> Unlocked(IEftSession session)
         {
-            return Il2Cpp.Items(session.Traders).Where(t => t?.Info != null && t.Info.Available);
+            return Interop.Items(session.Traders).Where(t => t?.Info != null && t.Info.Available);
         }
 
         private static bool IsRunning(PriceLoad load)
@@ -152,8 +135,8 @@ namespace Flogger
             if (Loads.Count <= current.Count)
                 return;
 
-            var keep = new HashSet<IntPtr>(current.Select(t => t.Pointer));
-            foreach (IntPtr old in Loads.Keys.Where(t => !keep.Contains(t)).ToList())
+            var keep = new HashSet<Ref>(current.Select(t => Interop.Key(t)));
+            foreach (Ref old in Loads.Keys.Where(t => !keep.Contains(t)).ToList())
                 Loads.Remove(old);
         }
 
@@ -162,8 +145,8 @@ namespace Flogger
             if (trader._supplyData != null)
                 return Task.CompletedTask;
 
-            if (!Loads.TryGetValue(trader.Pointer, out PriceLoad load))
-                Loads[trader.Pointer] = load = new PriceLoad();
+            if (!Loads.TryGetValue(Interop.Key(trader), out PriceLoad load))
+                Loads[Interop.Key(trader)] = load = new PriceLoad();
             if (IsRunning(load))
                 return load.Pending;
             if (Time.realtimeSinceStartup < load.RetryAt)
@@ -199,26 +182,6 @@ namespace Flogger
             Plugin.Log.LogWarning($"Could not load prices for trader {trader.Id} ({why}), asking again in {wait:0} s.");
         }
 
-        // What the trader pays for the item now, in its own currency. Nothing if it doesn't buy it.
-        public static bool Price(Trader trader, Item item, out Trader.ItemPrice price)
-        {
-            price = default;
-            Il2CppSystem.Nullable<Trader.ItemPrice> offer;
-            try
-            {
-                offer = trader.GetUserItemPrice(item);
-            }
-            catch (OverflowException)
-            {
-                return false;
-            }
-
-            if (offer == null || !offer.HasValue)
-                return false;
-            price = offer.Value;
-            return price.CurrencyId != null && price.CurrencyId.HasValue && price.Amount > 0;
-        }
-
         // The money the player wants flea listings to ask for (and traders to pay in, with Only traders who pay in it).
         internal static string WantedCurrency
         {
@@ -245,12 +208,39 @@ namespace Flogger
             var session = Session;
             if (session?.Traders == null)
                 return 0d;
-            foreach (Trader trader in Il2Cpp.Items(session.Traders))
+            foreach (Trader trader in Interop.Items(session.Traders))
             {
                 if (trader?._supplyData != null && trader.CurrencyCourses.TryGetValue(currency, out double rate) && rate > 0d)
                     return rate;
             }
             return 0d;
+        }
+
+        // Can't be sold anywhere: the flea bans it and no trader takes it, locked traders included. Goes by the kind of
+        // item, so a full bag still counts as sellable. False until the traders are known.
+        public static bool NobodyBuys(Item item)
+        {
+            var traders = Session?.Traders;
+            if (item?.Template == null || item.Template.CanSellOnRagfair || traders == null)
+                return false;
+
+            bool asked = false;
+            foreach (Trader trader in Interop.Items(traders))
+            {
+                if (trader?.Info?.Settings == null)
+                    continue;
+                try
+                {
+                    if (trader.Info.CanBuyItem(item.Template))
+                        return false;
+                    asked = true;
+                }
+                catch (Exception)
+                {
+                    // a modded trader without a list of what it buys
+                }
+            }
+            return asked;
         }
 
         public static bool BestTrader(Item item, out TraderBid best)
@@ -264,17 +254,16 @@ namespace Flogger
             {
                 if (trader._supplyData == null || trader.Id == FenceId && !Plugin.IncludeFence.Value)
                     continue;
-                if (!Price(trader, item, out Trader.ItemPrice price))
+                if (!Interop.Price(trader, item, out int amount, out string currency))
                     continue;
 
-                string currency = price.CurrencyId.Value.ToString();
                 if (Plugin.OnlyPaidIn.Value && currency != WantedCurrency)
                     continue;
 
                 double rate = trader.CurrencyCourses.TryGetValue(currency, out double r) ? r : 1d;
-                double roubles = price.Amount * rate;
+                double roubles = amount * rate;
                 if (roubles > best.Roubles)
-                    best = new TraderBid { Trader = trader, Roubles = roubles, Amount = price.Amount, Currency = currency };
+                    best = new TraderBid { Trader = trader, Roubles = roubles, Amount = amount, Currency = currency };
             }
 
             return best.Trader != null;
@@ -450,8 +439,6 @@ namespace Flogger
         private const int AverageTimeoutMs = 30000;
         public const float KeepFor = 120f;
 
-        private static readonly JsonSerializerOptions Reading = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-        private static readonly JsonSerializerOptions Writing = new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
         private static readonly Func<string, Ticket, Task<double?>> AskFlea = Post;
         private static readonly Func<string, Ticket, Task<double?>> AskAverage = MarketAverage;
 
@@ -520,12 +507,12 @@ namespace Flogger
                 try
                 {
                     await Post("[]", new Ticket(Priority.Hover));
-                    Plugin.Log.LogInfo("Better Flea found on the server, flea prices are its own.");
+                    Plugin.Log.LogDebug("Better Flea found on the server, flea prices are its own.");
                     return true;
                 }
                 catch (Exception e)
                 {
-                    Plugin.Log.LogInfo($"No Better Flea prices on this server ({e.Message}). Using the flea's average prices.");
+                    Plugin.Log.LogDebug($"No Better Flea prices on this server ({e.Message}). Using the flea's average prices.");
                     return false;
                 }
             }
@@ -538,7 +525,7 @@ namespace Flogger
 
         private static async Task<double?> Send(string body)
         {
-            var answer = JsonSerializer.Deserialize<FleaAnswer>(await Wire.Post(FleaRoute, body), Reading)
+            var answer = Interop.ReadJson<FleaAnswer>(await Wire.Post(FleaRoute, body))
                          ?? throw new Exception("the server sent nothing back");
             return answer.Price;
         }
@@ -553,7 +540,7 @@ namespace Flogger
             if (Market.Session == null)
                 return null;
 
-            string json = JsonSerializer.Serialize(new { templateId = tpl });
+            string json = Interop.WriteJson(new { templateId = tpl });
             string reply;
             try
             {
@@ -564,7 +551,7 @@ namespace Flogger
                 throw new TimeoutException("the market prices took too long");
             }
 
-            var answer = JsonSerializer.Deserialize<MarketAnswer>(reply, Reading);
+            var answer = Interop.ReadJson<MarketAnswer>(reply);
             return answer != null && answer.Err == 0 ? answer.Data?.Avg : null;
         }
 
@@ -678,14 +665,14 @@ namespace Flogger
 
         private static double Quality(Item item)
         {
-            if (Il2Cpp.Is<Weapon>(item))
+            if (Interop.Is<Weapon>(item))
                 return Math.Round(PartQuality(item), 5);
 
             double sum = 0;
             int count = 0;
             foreach (Item part in AllItems(item))
             {
-                if (!Il2Cpp.Same(part, item) && !Attached(part, item))
+                if (!Interop.Same(part, item) && !Attached(part, item))
                     continue;
                 if (part.TryGetItemComponent(out ArmorComponent armor) && armor.Repairable.TemplateDurability <= 0)
                     continue;
@@ -723,35 +710,35 @@ namespace Flogger
 
         private class MarketAnswer
         {
-            [JsonPropertyName("err")]
+            [JsonName("err")]
             public int Err { get; set; }
 
-            [JsonPropertyName("data")]
+            [JsonName("data")]
             public MarketPrices Data { get; set; }
         }
 
         private class MarketPrices
         {
-            [JsonPropertyName("avg")]
+            [JsonName("avg")]
             public double? Avg { get; set; }
         }
 
         public static IEnumerable<Item> AllItems(Item root)
         {
-            return Il2Cpp.Items(root.GetAllItems());
+            return Interop.Items(root.GetAllItems());
         }
 
         // The item and its attached parts as the server stores them, without the item's own stack count,
         // so the answer is for one of it.
         private static string Serialize(Item root)
         {
-            var ids = new Dictionary<IntPtr, string>();
+            var ids = new Dictionary<Ref, string>();
             var order = new List<Item>();
             foreach (Item item in AllItems(root))
             {
-                if (Il2Cpp.Same(item, root) || Attached(item, root))
+                if (Interop.Same(item, root) || Attached(item, root))
                 {
-                    ids[item.Pointer] = (ids.Count + 1).ToString("x24");
+                    ids[Interop.Key(item)] = (ids.Count + 1).ToString("x24");
                     order.Add(item);
                 }
             }
@@ -759,28 +746,28 @@ namespace Flogger
             var parts = new List<object>();
             foreach (Item item in order)
             {
-                bool isRoot = Il2Cpp.Same(item, root);
+                bool isRoot = Interop.Same(item, root);
                 ItemAddress address = item.CurrentAddress;
                 var upd = Upd(item, !isRoot);
                 parts.Add(new Dictionary<string, object>
                 {
-                    ["_id"] = ids[item.Pointer],
+                    ["_id"] = ids[Interop.Key(item)],
                     ["_tpl"] = item.StringTemplateId,
-                    ["parentId"] = isRoot ? null : ids[address.Container.ParentItem.Pointer],
+                    ["parentId"] = isRoot ? null : ids[Interop.Key(address.Container.ParentItem)],
                     ["slotId"] = isRoot ? null : address.Container.ID,
                     ["upd"] = upd.Count > 0 ? upd : null
                 });
             }
 
-            return JsonSerializer.Serialize(parts, Writing);
+            return Interop.WriteJson(parts);
         }
 
         public static bool Attached(Item item, Item root)
         {
-            while (!Il2Cpp.Same(item, root))
+            while (!Interop.Same(item, root))
             {
                 ItemAddress address = item.CurrentAddress;
-                if (address == null || Il2Cpp.Is<GridItemAddress>(address))
+                if (address == null || Interop.Is<GridItemAddress>(address))
                     return false;
                 item = address.Container.ParentItem;
                 if (item == null)

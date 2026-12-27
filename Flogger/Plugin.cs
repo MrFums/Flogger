@@ -5,18 +5,19 @@ using System.Reflection;
 using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Logging;
-using BepInEx.Unity.IL2CPP;
-using BepInEx.Unity.IL2CPP.Configuration;
-using EFT;
 using EFT.Communications;
 using EFT.InventoryLogic;
 using EFT.UI;
 using EFT.UI.DragAndDrop;
 using EFT.UI.Ragfair;
 using HarmonyLib;
-using Il2CppInterop.Runtime.Injection;
 using UnityEngine;
 using UnityEngine.EventSystems;
+#if SPT5
+using BepInEx.Unity.IL2CPP;
+using BepInEx.Unity.IL2CPP.Configuration;
+using Il2CppInterop.Runtime.Injection;
+#endif
 
 namespace Flogger
 {
@@ -65,6 +66,7 @@ namespace Flogger
         public int? Order;
     }
 
+#if SPT5
     // BasePlugin has no Update on SPT 5.0, so this injected component runs the per-frame work.
     internal class Runner : MonoBehaviour
     {
@@ -81,12 +83,22 @@ namespace Flogger
     [BepInPlugin(Guid, Name, Version)]
     [BepInDependency("com.sptushonka.core", BepInDependency.DependencyFlags.HardDependency)]
     public class Plugin : BasePlugin
+#else
+    [BepInPlugin(Guid, Name, Version)]
+    [BepInDependency("com.SPT.core", BepInDependency.DependencyFlags.HardDependency)]
+    public class Plugin : BaseUnityPlugin
+#endif
     {
         public const string Guid = "com.fums.flogger";
         public const string Name = "Fums-Flogger";
-        public const string Version = "1.2.1";
+        // the same number as in Flogger.csproj, one for both SPT versions
+        public const string Version = "1.2.2";
 
+#if SPT5
         internal static new ManualLogSource Log;
+#else
+        internal static ManualLogSource Log;
+#endif
 
         internal static ConfigEntry<bool> Enabled;
         internal static ConfigEntry<SellTo> Where;
@@ -114,7 +126,7 @@ namespace Flogger
 
         private static bool HasPlugin(string guid)
         {
-            return IL2CPPChainloader.Instance?.Plugins != null && IL2CPPChainloader.Instance.Plugins.ContainsKey(guid);
+            return Interop.Plugins != null && Interop.Plugins.ContainsKey(guid);
         }
 
         internal static int ListingPercent
@@ -162,8 +174,8 @@ namespace Flogger
             MarginShown.Browsable = margin;
             try
             {
-                if (_configManager == null && IL2CPPChainloader.Instance?.Plugins != null
-                    && IL2CPPChainloader.Instance.Plugins.TryGetValue("com.bepis.bepinex.configurationmanager", out PluginInfo info) && info.Instance != null)
+                if (_configManager == null && Interop.Plugins != null
+                    && Interop.Plugins.TryGetValue("com.bepis.bepinex.configurationmanager", out PluginInfo info) && info.Instance != null)
                 {
                     _configManager = info.Instance;
                     _rebuild = AccessTools.Method(info.Instance.GetType(), "BuildSettingList");
@@ -176,9 +188,15 @@ namespace Flogger
             }
         }
 
+#if SPT5
         public override void Load()
         {
             Log = base.Log;
+#else
+        private void Awake()
+        {
+            Log = Logger;
+#endif
 
             Enabled = Config.Bind("1. General", "Enabled", true,
                 new ConfigDescription("Turn Quick sell on or off, both the menu entry and the key.",
@@ -244,7 +262,9 @@ namespace Flogger
             var harmony = new Harmony(Guid);
             try
             {
+#if SPT5
                 ClassInjector.RegisterTypeInIl2Cpp<Runner>();
+#endif
                 Menu.Apply(harmony);
             }
             catch (Exception e)
@@ -256,13 +276,20 @@ namespace Flogger
 
             _patched = true;
             ShowSettings();
+#if SPT5
             AddComponent<Runner>();
+#endif
             Log.LogInfo($"{Name} {Version} loaded.");
         }
 
+#if SPT5
         internal static void Tick()
         {
             MainThread.Pump();
+#else
+        private void Update()
+        {
+#endif
             if (_patched)
                 Menu.Update();
         }
@@ -287,7 +314,7 @@ namespace Flogger
                     return single;
 
                 var selected = ((IEnumerable<Item>)_getItems.Invoke(null, null)).ToList();
-                return selected.Any(s => Il2Cpp.Same(s, clicked)) ? selected : single;
+                return selected.Any(s => Interop.Same(s, clicked)) ? selected : single;
             }
             catch (Exception e)
             {
@@ -301,17 +328,21 @@ namespace Flogger
             if (!_looked)
             {
                 _looked = true;
+#if SPT5
                 // Not AccessTools.TypeByName: on SPT 5.0 it scans every assembly and fills the log with warnings.
                 Type controller = AppDomain.CurrentDomain.GetAssemblies()
                     .Select(a => a.GetType("UIFixes.MultiSelectController", false))
                     .FirstOrDefault(t => t != null);
+#else
+                Type controller = AccessTools.TypeByName("UIFixes.MultiSelectController");
+#endif
                 if (controller != null)
                 {
                     _getCount = AccessTools.Method(controller, "GetCount");
                     _getItems = AccessTools.Method(controller, "GetItems");
                 }
                 if (_getCount != null && _getItems != null)
-                    Plugin.Log.LogInfo("UI Fixes found, Quick sell works on multi-select.");
+                    Plugin.Log.LogDebug("UI Fixes found, Quick sell works on multi-select.");
             }
             return _getCount != null && _getItems != null;
         }
@@ -328,15 +359,6 @@ namespace Flogger
         private static Item _hovered;
         private static float _nextUpdate;
 
-        // Each hook logs once the first time it really runs, so a log shows the game still calls it.
-        private static readonly HashSet<string> Seen = new HashSet<string>();
-
-        private static void Hit(string hook)
-        {
-            if (Seen.Add(hook))
-                Plugin.Log.LogInfo($"Hook working: {hook}");
-        }
-
         private static Sprite Icon => EFTHardSettings.Instance?.StaticIcons?.GetBigCurrencySign(Currency.RoubleId);
 
         // Each method is looked up exactly and refused if it's missing, so a game update can't patch the wrong one.
@@ -350,8 +372,12 @@ namespace Flogger
 
         public static void Apply(Harmony harmony)
         {
-            // SPT 5.0's game builds the menu from the item context alone (4.1 also took a close action).
+            // SPT 5.0's game builds the menu from the item context alone, 4.1's also takes a close action.
+#if SPT5
             var target = Find(typeof(ItemUiContext), nameof(ItemUiContext.GetItemContextInteractions), new[] { typeof(ItemContext) });
+#else
+            var target = Find(typeof(ItemUiContext), nameof(ItemUiContext.GetItemContextInteractions), new[] { typeof(ItemContext), typeof(Action) });
+#endif
             harmony.Patch(target, postfix: new HarmonyMethod(typeof(Menu), nameof(Postfix)));
 
             try
@@ -360,7 +386,7 @@ namespace Flogger
                     new[]
                     {
                         typeof(string), typeof(string), typeof(SimpleContextMenuButton), typeof(RectTransform), typeof(Sprite),
-                        typeof(Il2CppSystem.Action), typeof(Il2CppSystem.Action), typeof(bool), typeof(bool)
+                        typeof(GameAction), typeof(GameAction), typeof(bool), typeof(bool)
                     });
                 var dynamic = Find(typeof(InteractionButtonsContainer), nameof(InteractionButtonsContainer.CreateDynamicContextButton),
                     new[] { typeof(DynamicContextInteraction) });
@@ -374,12 +400,14 @@ namespace Flogger
 
             try
             {
-                // Stash items are GridItemViews, which have their own OnPointerEnter; on SPT 5.0 the base one may never
-                // run under it, so both are hooked (a repeat hover of the same item is skipped).
                 harmony.Patch(Find(typeof(ItemView), nameof(ItemView.OnPointerEnter), new[] { typeof(PointerEventData) }),
                     postfix: new HarmonyMethod(typeof(Menu), nameof(HoverPostfix)));
+#if SPT5
+                // Stash items are GridItemViews, which have their own OnPointerEnter; on SPT 5.0 the base one may never
+                // run under it, so both are hooked (a repeat hover of the same item is skipped).
                 harmony.Patch(Find(typeof(GridItemView), nameof(GridItemView.OnPointerEnter), new[] { typeof(PointerEventData) }),
                     postfix: new HarmonyMethod(typeof(Menu), nameof(HoverPostfix)));
+#endif
             }
             catch (Exception e)
             {
@@ -388,12 +416,17 @@ namespace Flogger
 
             try
             {
+#if SPT5
                 // On SPT 5.0 a patch on ItemView's IPointerClickHandler.OnPointerClick never runs: the interop's
                 // wrapper only names the interface's method, so the patch lands there and not on ItemView's own code.
                 // The click goes on to OnClick, which stash items (GridItemView) override and gear slots inherit.
                 var args = new[] { typeof(PointerEventData.InputButton), typeof(Vector2), typeof(bool) };
                 harmony.Patch(Find(typeof(ItemView), nameof(ItemView.OnClick), args), prefix: new HarmonyMethod(typeof(Menu), nameof(ClickPrefix)));
                 harmony.Patch(Find(typeof(GridItemView), nameof(GridItemView.OnClick), args), prefix: new HarmonyMethod(typeof(Menu), nameof(ClickPrefix)));
+#else
+                MethodInfo click = typeof(ItemView).GetInterfaceMap(typeof(IPointerClickHandler)).TargetMethods[0];
+                harmony.Patch(click, prefix: new HarmonyMethod(typeof(Menu), nameof(ClickPrefix)));
+#endif
             }
             catch (Exception e)
             {
@@ -401,16 +434,27 @@ namespace Flogger
             }
         }
 
-        // Key + left click sells to a trader, key + right click lists on the flea.
+#if SPT5
+        private static bool ClickPrefix(ItemView __instance, PointerEventData.InputButton button)
+        {
+            return Click(__instance, button);
+        }
+#else
+        private static bool ClickPrefix(ItemView __instance, PointerEventData eventData)
+        {
+            return Click(__instance, eventData.button);
+        }
+#endif
+
+        // Key + left click sells to a trader, key + right click lists on the flea. False: the game doesn't get the click.
         // On SPT 5.0 an exception escaping a prefix stops the game's own click, so nothing here may throw.
-        private static bool ClickPrefix(ItemView __instance, PointerEventData.InputButton button, MethodBase __originalMethod)
+        private static bool Click(ItemView view, PointerEventData.InputButton button)
         {
             bool left;
             Item item;
             try
             {
-                Hit($"item click ({__originalMethod?.DeclaringType?.Name})");
-                if (__instance == null)
+                if (view == null)
                     return true;
                 left = button == PointerEventData.InputButton.Left;
                 if (!left && button != PointerEventData.InputButton.Right)
@@ -418,8 +462,8 @@ namespace Flogger
                 if (!Plugin.Enabled.Value || Market.InRaid || !Keys.IsPressed(Plugin.SellKey.Value))
                     return true;
 
-                item = __instance.Item;
-                if (item == null || __instance.ItemContext == null || __instance.ItemContext.ViewType != EItemViewType.Inventory)
+                item = view.Item;
+                if (item == null || view.ItemContext == null || view.ItemContext.ViewType != EItemViewType.Inventory)
                     return true;
             }
             catch (Exception e)
@@ -443,13 +487,26 @@ namespace Flogger
             return false;
         }
 
+#if SPT5
         private static void Postfix(ItemUiContext __instance, ItemContext itemContext, ContextInteractions<EItemInfoButton> __result)
+        {
+            AddEntry(__instance, itemContext, null, __result);
+        }
+#else
+        private static void Postfix(ItemUiContext __instance, ItemContext itemContext, Action closeAction,
+            ContextInteractions<EItemInfoButton> __result)
+        {
+            AddEntry(__instance, itemContext, closeAction, __result);
+        }
+#endif
+
+        // close: how to close the menu, when the game said
+        private static void AddEntry(ItemUiContext context, ItemContext itemContext, Action close, ContextInteractions<EItemInfoButton> menu)
         {
             try
             {
-                Hit("item menu");
                 Item item = itemContext?.Item;
-                if (!Plugin.Enabled.Value || !Plugin.InMenu.Value || __result == null || item == null || Market.InRaid)
+                if (!Plugin.Enabled.Value || !Plugin.InMenu.Value || menu == null || item == null || Market.InRaid)
                     return;
                 if (itemContext.ViewType != EItemViewType.Inventory)
                 {
@@ -464,7 +521,7 @@ namespace Flogger
                     return;
                 }
 
-                var dynamic = __result._dynamicInteractions;
+                var dynamic = menu._dynamicInteractions;
                 if (dynamic != null)
                 {
                     var stale = new List<string>();
@@ -474,23 +531,30 @@ namespace Flogger
                             stale.Add(pair.Key);
                     }
                     foreach (string key in stale)
-                        __result.RemoveDynamicInteraction(key);
+                        menu.RemoveDynamicInteraction(key);
                 }
 
-                ItemUiContext context = __instance;
-                __result.AddDynamicInteraction(EntryId, Caption(item), (Il2CppSystem.Action)(Action)(() =>
+                GameAction sell = Interop.Act(() =>
                 {
                     var items = Selection.For(item);
                     try
                     {
-                        context.ContextMenu?.Close();
+                        if (close != null)
+                            close();
+                        else
+                            context.ContextMenu?.Close();
                     }
                     catch (Exception e)
                     {
                         Plugin.Log.LogWarning($"Couldn't close the menu: {e.Message}");
                     }
                     QuickSeller.Sell(items, Plugin.Where.Value);
-                }), Icon, null, null);
+                });
+#if SPT5
+                menu.AddDynamicInteraction(EntryId, Caption(item), sell, Icon, null, null);
+#else
+                menu.method_2(EntryId, Caption(item), sell, Icon);
+#endif
             }
             catch (Exception e)
             {
@@ -501,7 +565,7 @@ namespace Flogger
         private static void Hidden(Item item, string why)
         {
             if (Explained.Add(item.StringTemplateId + why.Split('(')[0]))
-                Plugin.Log.LogInfo($"No Quick sell for {QuickSeller.Name(item)}: {why}");
+                Plugin.Log.LogDebug($"No Quick sell for {QuickSeller.Name(item)}: {why}");
         }
 
         private static void ButtonPostfix(string key, SimpleContextMenuButton __result)
@@ -512,12 +576,10 @@ namespace Flogger
                     return;
                 if (key == nameof(EItemInfoButton.Inspect) || key == nameof(EItemInfoButton.Examine))
                 {
-                    Hit("menu buttons (Inspect found)");
                     _inspect = __result.Transform;
                 }
                 else if (key == nameof(EItemInfoButton.AddToWishlist) || key == nameof(EItemInfoButton.RemoveFromWishlist))
                 {
-                    Hit("menu buttons (Wishlist found)");
                     _wishlist = __result.Transform;
                 }
             }
@@ -534,9 +596,8 @@ namespace Flogger
         {
             try
             {
-                Hit("menu entries");
                 RectTransform container = __instance._buttonsContainer;
-                if (!Alive(container) || container.childCount == 0)
+                if (!Interop.Alive(container) || container.childCount == 0)
                     return;
 
                 if (interaction == null || interaction.Id != EntryId)
@@ -548,7 +609,7 @@ namespace Flogger
 
                 Transform entry = container.GetChild(container.childCount - 1);
                 _entry = entry;
-                if (Alive(__instance.GetComponentInParent<ItemSpecificationPanel>()))
+                if (Interop.Alive(__instance.GetComponentInParent<ItemSpecificationPanel>()))
                 {
                     entry.gameObject.SetActive(false);
                     return;
@@ -557,18 +618,18 @@ namespace Flogger
                 Sprite icon = interaction.Icon;
                 foreach (UnityEngine.UI.Image image in entry.GetComponentsInChildren<UnityEngine.UI.Image>())
                 {
-                    if (icon != null && image.sprite != null && Il2Cpp.Same(image.sprite, icon))
+                    if (icon != null && image.sprite != null && Interop.Same(image.sprite, icon))
                         image.preserveAspect = true;
                 }
 
                 switch (Plugin.MenuPosition.Value)
                 {
                     case MenuSpot.UnderInspect:
-                        if (In(_inspect, container) && !Il2Cpp.Same(entry, _inspect))
+                        if (In(_inspect, container) && !Interop.Same(entry, _inspect))
                             entry.SetSiblingIndex(_inspect.GetSiblingIndex() + 1);
                         break;
                     case MenuSpot.UnderWishlist:
-                        if (In(_wishlist, container) && !Il2Cpp.Same(entry, _wishlist))
+                        if (In(_wishlist, container) && !Interop.Same(entry, _wishlist))
                             entry.SetSiblingIndex(_wishlist.GetSiblingIndex() + 1);
                         break;
                 }
@@ -579,29 +640,23 @@ namespace Flogger
             }
         }
 
-        // A Unity object that still exists: a cached button may have been destroyed with its menu since.
-        private static bool Alive(UnityEngine.Object obj)
-        {
-            return obj != null && obj.Pointer != IntPtr.Zero && obj;
-        }
-
         private static bool In(Transform child, Transform container)
         {
-            return Alive(child) && Il2Cpp.Same(child.parent, container);
+            return Interop.Alive(child) && Interop.Same(child.parent, container);
         }
 
-        private static void HoverPostfix(ItemView __instance, MethodBase __originalMethod)
+        private static void HoverPostfix(ItemView __instance)
         {
-            Hit($"hover ({__originalMethod?.DeclaringType?.Name})");
             Item item = __instance?.Item;
-            if (item == null || Il2Cpp.Same(item, _hovered) || !Plugin.Enabled.Value || !Plugin.PriceInMenu.Value
+            if (item == null || Interop.Same(item, _hovered) || !Plugin.Enabled.Value || !Plugin.PriceInMenu.Value
                 || Plugin.Where.Value == SellTo.TradersOnly || Market.InRaid)
                 return;
 
             _hovered = item;
             try
             {
-                FleaValue.TryGet(item, out _);
+                if (!Market.NobodyBuys(item))
+                    FleaValue.TryGet(item, out _);
             }
             catch (Exception e)
             {
@@ -652,7 +707,7 @@ namespace Flogger
                 foreach (Item each in items)
                 {
                     double value = 0d;
-                    if (flea && !FleaValue.TryGet(each, out value))
+                    if (flea && !Market.NobodyBuys(each) && !FleaValue.TryGet(each, out value))
                         ready = false;
                     else if (ready)
                         sales.Add(Sale.For(each, value, ragFair, controller, Plugin.Where.Value));

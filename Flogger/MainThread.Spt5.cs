@@ -3,43 +3,9 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Il2CppInterop.Runtime.InteropTypes;
 
 namespace Flogger
 {
-    // SPT 5.0's game is IL2CPP: its objects come wrapped, and a new wrapper can be made for the same object at any time,
-    // so objects are told apart by their pointer, never by reference.
-    internal static class Il2Cpp
-    {
-        public static IEnumerable<T> Items<T>(Il2CppSystem.Collections.Generic.IEnumerable<T> source) where T : Il2CppObjectBase
-        {
-            if (source == null)
-                yield break;
-
-            var enumerator = source.GetEnumerator();
-            var plain = enumerator.Cast<Il2CppSystem.Collections.IEnumerator>();
-            while (plain.MoveNext())
-                yield return enumerator.Current;
-        }
-
-        public static bool Same(Il2CppObjectBase a, Il2CppObjectBase b)
-        {
-            if (a == null || b == null)
-                return a == null && b == null;
-            return a.Pointer == b.Pointer;
-        }
-
-        public static IntPtr Key(Il2CppObjectBase obj)
-        {
-            return obj == null ? IntPtr.Zero : obj.Pointer;
-        }
-
-        public static bool Is<T>(Il2CppObjectBase obj) where T : Il2CppObjectBase
-        {
-            return obj != null && obj.TryCast<T>() != null;
-        }
-    }
-
     // On SPT 5.0 the main thread has no SynchronizationContext for plugin code, so an await would come back on a worker
     // thread, where Unity and game calls aren't safe. This one is installed and pumped from the Runner every frame.
     internal sealed class MainThreadContext : SynchronizationContext

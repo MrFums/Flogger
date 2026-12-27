@@ -2,7 +2,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
-using System.Text.Json;
 using System.Threading.Tasks;
 using System;
 using Comfort.Common;
@@ -12,8 +11,6 @@ using EFT.Trading;
 using EFT.UI.Ragfair;
 using EFT.UI;
 using EFT;
-using Il2CppInterop.Runtime.InteropTypes.Arrays;
-using UnityEngine;
 
 namespace Flogger
 {
@@ -53,6 +50,11 @@ namespace Flogger
                 Market.BestTrader(item, out sale.Trader);
             if (where == SellTo.TradersOnly)
                 return sale;
+            if (Market.NobodyBuys(item))
+            {
+                sale.FleaRefusal = QuickSeller.NoBuyer;
+                return sale;
+            }
 
             if (fleaValue > 0d)
             {
@@ -89,7 +91,12 @@ namespace Flogger
 
             // The game's own check (examined, banned, found in raid, empty...). Better Flea adds its bans and
             // purchase lock to it.
-            if (!ragFair.CanBeSelectedAtRagfair(item, controller, out string error))
+#if SPT5
+            bool can = ragFair.CanBeSelectedAtRagfair(item, controller, out string error);
+#else
+            bool can = RagFair.CanBeSelectedAtRagfair(item, controller, out string error);
+#endif
+            if (!can)
             {
                 sale.FleaRefusal = string.IsNullOrEmpty(error) ? "can't be listed on the flea" : error;
                 sale.FleaBanned = true;
@@ -111,12 +118,13 @@ namespace Flogger
 
     internal static class QuickSeller
     {
+        internal const string NoBuyer = "the flea won't take it and no trader buys it";
         private const string StillFull = "it still has things in it";
         private const float SaleMaxAge = 15f;
 
         private static bool _busy;
 
-        public static ItemController PlayerController => ItemUiContext.Instance?._itemController;
+        public static ItemController PlayerController => Interop.ControllerOf(ItemUiContext.Instance);
 
         public static Stash PlayerStash =>
             PlayerController?.TryCast<InventoryController>()?.Inventory?.Stash ?? Market.Session?.Profile?.Inventory?.Stash;
@@ -132,8 +140,12 @@ namespace Flogger
 
         public static void Tell(string text)
         {
+#if SPT5
             NotificationManager.DisplayMessageNotification(text, ENotificationDurationType.Default, ENotificationIconType.Default,
-                new Il2CppSystem.Nullable<Color>(), true);
+                new Il2CppSystem.Nullable<UnityEngine.Color>(), true);
+#else
+            NotificationManager.DisplayMessageNotification(text);
+#endif
         }
 
         public static int ListPrice(double fleaValue)
@@ -190,7 +202,7 @@ namespace Flogger
         {
             if (item == null || stash == null || controller == null)
                 return "not available";
-            if (Il2Cpp.Is<Money>(item))
+            if (Interop.Is<Money>(item))
                 return "it's money";
             if (item.QuestItem)
                 return "quest item";
@@ -200,6 +212,8 @@ namespace Flogger
                 return "it's pinned or locked";
             if (!full && HasContents(item))
                 return StillFull;
+            if (!HasContents(item) && Market.NobodyBuys(item))
+                return NoBuyer;
 
             var remove = ItemManipulator.Remove(item, controller, simulate: true);
             return remove.Failed ? remove.Error?.ToString() ?? "it can't be moved right now" : null;
@@ -212,7 +226,7 @@ namespace Flogger
                 return false;
             foreach (var grid in compound.Grids)
             {
-                if (grid != null && Il2Cpp.Items(grid.Items).Any())
+                if (grid != null && Interop.Items(grid.Items).Any())
                     return true;
             }
             return false;
@@ -220,19 +234,19 @@ namespace Flogger
 
         private static IEnumerable<Item> Parents(Item item)
         {
-            return Il2Cpp.Items(item.GetAllParentItems());
+            return Interop.Items(item.GetAllParentItems());
         }
 
         public static List<Item> Sellable(List<Item> picked, Stash stash, ItemController controller, List<string> problems)
         {
-            var chosen = new Dictionary<IntPtr, Item>();
+            var chosen = new Dictionary<Ref, Item>();
             foreach (Item item in picked.Where(i => i != null))
-                chosen[item.Pointer] = item;
+                chosen[Interop.Key(item)] = item;
 
             var items = new List<Item>();
             foreach (Item item in chosen.Values)
             {
-                if (Parents(item).Any(parent => chosen.ContainsKey(parent.Pointer)))
+                if (Parents(item).Any(parent => chosen.ContainsKey(Interop.Key(parent))))
                     continue;
 
                 string why = Unsellable(item, stash, controller, true);
@@ -254,7 +268,7 @@ namespace Flogger
 
         private static IEnumerable<Item> Contents(Item container)
         {
-            return FleaValue.AllItems(container).Where(i => !Il2Cpp.Same(i, container) && Il2Cpp.Is<GridItemAddress>(i.CurrentAddress)).ToList();
+            return FleaValue.AllItems(container).Where(i => !Interop.Same(i, container) && Interop.Is<GridItemAddress>(i.CurrentAddress)).ToList();
         }
 
         private static async Task SellAll(List<Item> picked, SellTo where, bool fleaFirst)
@@ -292,7 +306,7 @@ namespace Flogger
             foreach (Item parent in Parents(item))
             {
                 depth++;
-                if (Il2Cpp.Same(parent, root))
+                if (Interop.Same(parent, root))
                     break;
             }
             return depth;
@@ -309,7 +323,11 @@ namespace Flogger
             string text = $"{(one ? Name(full[0]) : $"{full.Count} of these")} still {(one ? "has" : "have")} {inside} item{(inside == 1 ? "" : "s")} inside.\n\n"
                           + "Sell everything inside too? Each item goes wherever it fetches the most, then the empty "
                           + (one ? "container is" : "containers are") + " sold.";
+#if SPT5
             return await MainThread.Await(context.ShowMessageWindow(out _, text, "Quick sell", false, false));
+#else
+            return await context.ShowMessageWindow(out _, text, "Quick sell");
+#endif
         }
 
         private static async Task SellWave(List<Item> wave, Stash stash, ItemController controller, List<string> done, List<string> problems,
@@ -342,7 +360,7 @@ namespace Flogger
                 (double value, bool exact) = values[i].Result;
                 Sale sale = Sale.For(items[i], value, ragFair, controller, where, fleaFirst);
                 if (value > 0d)
-                    Plugin.Log.LogInfo($"{sale.Name}: flea value {Money(value)} ({(exact ? "Better Flea" : "base game")}), "
+                    Plugin.Log.LogDebug($"{sale.Name}: flea value {Money(value)} ({(exact ? "Better Flea" : "base game")}), "
                                        + $"listing price {AskMoney(sale.Ask)}, fee {Money(sale.Fee)}");
                 all.Add(sale);
             }
@@ -362,7 +380,7 @@ namespace Flogger
                     sales.Add(sale);
             }
 
-            foreach (var group in sales.Where(s => !s.ToFlea).GroupBy(s => s.Trader.Trader.Pointer))
+            foreach (var group in sales.Where(s => !s.ToFlea).GroupBy(s => Interop.Key(s.Trader.Trader)))
                 await SellToTrader(session, group.First().Trader.Trader, group.ToList(), done, problems);
 
             foreach (var offer in sales.Where(s => s.ToFlea).GroupBy(s => s.Offer))
@@ -388,7 +406,7 @@ namespace Flogger
 
             if (refused.Count > 0 && await SellRefusedToTraders(refused))
             {
-                foreach (var group in refused.GroupBy(s => s.Trader.Trader.Pointer))
+                foreach (var group in refused.GroupBy(s => Interop.Key(s.Trader.Trader)))
                     await SellToTrader(session, group.First().Trader.Trader, group.ToList(), done, problems);
             }
             else
@@ -419,7 +437,7 @@ namespace Flogger
             foreach (var reason in refused.GroupBy(s => s.FleaRefusal))
             {
                 text.Append("\n\n").Append(char.ToUpper(reason.Key[0])).Append(reason.Key.Substring(1)).Append(':');
-                foreach (var same in reason.GroupBy(s => (s.Name, s.Trader.Trader.Pointer)))
+                foreach (var same in reason.GroupBy(s => (s.Name, Interop.Key(s.Trader.Trader))))
                 {
                     int count = same.Count();
                     text.Append('\n').Append(same.Key.Name).Append(count > 1 ? $" x{count}" : "")
@@ -427,7 +445,11 @@ namespace Flogger
                 }
             }
 
+#if SPT5
             return await MainThread.Await(context.ShowScrolledMessageWindow(out _, text.ToString(), "Quick sell", false, false));
+#else
+            return await context.ShowScrolledMessageWindow(out _, text.ToString(), "Quick sell");
+#endif
         }
 
         private static async Task SellToTrader(IEftSession session, Trader trader, List<Sale> sales, List<string> done, List<string> problems)
@@ -436,23 +458,19 @@ namespace Flogger
             int total = 0;
             foreach (Sale sale in sales)
             {
-                if (!Market.Price(trader, sale.Item, out Trader.ItemPrice price))
+                if (!Interop.Price(trader, sale.Item, out int amount, out _))
                 {
                     problems.Add($"{sale.Name}: {trader.LocalizedName} won't buy it any more");
                     continue;
                 }
-                total += price.Amount;
+                total += amount;
                 selling.Add(sale);
             }
             if (selling.Count == 0)
                 return;
 
-            var references = new Il2CppReferenceArray<TradingItemReference>(selling.Count);
-            for (int i = 0; i < selling.Count; i++)
-                references[i] = new TradingItemReference(selling[i].Item, selling[i].Count, 0);
-
             var finished = new TaskCompletionSource<IResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-            session.ConfirmSell(trader.Id, references, total, (Action<IResult>)(result => finished.TrySetResult(result)));
+            session.ConfirmSell(trader.Id, Interop.ForSale(selling), total, Interop.Answer(result => finished.TrySetResult(result)));
             IResult outcome = await finished.Task;
 
             if (outcome == null || !outcome.Succeed)
@@ -471,20 +489,47 @@ namespace Flogger
 
         private static async Task ListOnFlea(RagFair ragFair, List<Sale> sales, Stash stash)
         {
-            // SPT 5.0's server charges its own, higher listing fee unless the client told it the fee first. Tell it
-            // the game's own fee, the one Flogger compared with. Never a fee it couldn't work out (that would be 0).
+            // SPT's server charges its own, higher listing fee unless the client told it the fee first. Tell it the
+            // game's own fee, the one Flogger compared with. Never a fee it couldn't work out (that would be 0).
             if (sales.All(s => s.FeeKnown))
                 await ReportFee(sales);
 
             var requirement = new BarterTemplate { _tpl = Market.WantedCurrency, count = sales[0].Ask };
             var finished = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            ragFair.AddOffer(false, new Il2CppStringArray(sales.Select(s => s.Item.Id.ToString()).ToArray()),
-                new Il2CppReferenceArray<BarterTemplate>(new[] { requirement }),
-                (Il2CppSystem.Action)(Action)(() => finished.TrySetResult(true)));
+            DropEmptySearch(ragFair);
+            bool loading = ragFair.GettingOffers;
+            ragFair.AddOffer(false, Interop.Strings(sales.Select(s => s.Item.Id.ToString()).ToArray()), Interop.Requirements(requirement),
+                Interop.Act(() => finished.TrySetResult(true)));
             await finished.Task;
+            if (!loading)
+                Unstick(ragFair);
 
             // AddOffer only says it's done, not whether it worked: the items leaving the inventory are the answer
             await WaitWhile(() => sales.Any(s => StillOwned(s.Item, stash)));
+        }
+
+        // The game goes through your own offers again after a listing. If a "Filter by item" search is still marked as on
+        // from the last flea visit but its item is gone, that step fails on the empty id (issue #6).
+        private static void DropEmptySearch(RagFair ragFair)
+        {
+            try
+            {
+                if (ragFair.CancellableFilters.IsActive(EFilterType.FilterSearch) && string.IsNullOrEmpty(ragFair.FilterRule.FilterSearchId))
+                    ragFair.CancellableFilters.RemoveFilter(EFilterType.FilterSearch, false);
+            }
+            catch (Exception e)
+            {
+                Plugin.Log.LogDebug($"Couldn't clear the flea's old search: {e.Message}");
+            }
+        }
+
+        // If that step fails anyway, the flea stays marked as loading and asks for no offers until the game restarts.
+        private static void Unstick(RagFair ragFair)
+        {
+            if (!ragFair.GettingOffers)
+                return;
+            ragFair.GettingOffers = false;
+            Plugin.Log.LogDebug("The flea was still marked as loading after a listing, cleared.");
         }
 
         private const string FeeRoute = "/client/ragfair/offerfees";
@@ -494,7 +539,7 @@ namespace Flogger
         {
             try
             {
-                string json = JsonSerializer.Serialize(new
+                string json = Interop.WriteJson(new
                 {
                     id = sales[0].Item.Id.ToString(),
                     tpl = sales[0].Item.StringTemplateId,
@@ -535,7 +580,7 @@ namespace Flogger
             Item holder = item.CurrentAddress?.Container?.ParentItem;
             if (holder != null && holder.Id.ToString() == equipmentId)
                 return true;
-            return Il2Cpp.Is<GridItemAddress>(item.CurrentAddress) && Parents(item).Any(parent => parent.Id.ToString() == equipmentId);
+            return Interop.Is<GridItemAddress>(item.CurrentAddress) && Parents(item).Any(parent => parent.Id.ToString() == equipmentId);
         }
 
         public static double Roubles(Stash stash)
@@ -550,9 +595,10 @@ namespace Flogger
 
             foreach (string line in problems.Take(3))
                 Warn("Not sold - " + line);
-            if (problems.Count > 3)
-                Warn($"...and {problems.Count - 3} more not sold, see BepInEx\\LogOutput.log.");
+            if (problems.Count <= 3)
+                return;
 
+            Warn($"...and {problems.Count - 3} more not sold, see BepInEx\\LogOutput.log.");
             foreach (string line in problems)
                 Plugin.Log.LogInfo("Not sold - " + line);
         }

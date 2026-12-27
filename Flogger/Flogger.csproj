@@ -1,33 +1,53 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- SPT 5.0: the game is IL2CPP, so it's a BepInEx 6 plugin on .NET 10, built against the interop assemblies BepInEx
+       makes on the game's first start. SPT 4.1: a BepInEx 5 plugin on .NET Framework 4.7.2.
+       Which one: -p:Spt, see Directory.Build.props. -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework Condition="'$(SptIs5)' == 'true'">net10.0</TargetFramework>
+    <TargetFramework Condition="'$(SptIs41)' == 'true'">net472</TargetFramework>
+    <!-- the same number as in Plugin.cs, one for both SPT versions -->
+    <Version>1.2.2</Version>
     <AssemblyName>Flogger</AssemblyName>
     <RootNamespace>Flogger</RootNamespace>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
-    <Version>1.2.1</Version>
-    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <DebugType>none</DebugType>
     <PathMap>$(MSBuildProjectDirectory)=/_/</PathMap>
-    <SPTPath Condition="'$(SPTPath)' == '' And Exists('$(MSBuildThisFileDirectory)..\spt-path.txt')">$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\spt-path.txt').Trim())</SPTPath>
-    <BepInEx>$(SPTPath)\BepInEx</BepInEx>
+    <BepInEx>$(SPTPath)/BepInEx</BepInEx>
+    <Managed>$(SPTPath)/EscapeFromTarkov_Data/Managed</Managed>
   </PropertyGroup>
 
-  <ItemGroup>
-    <Reference Include="$(BepInEx)\core\BepInEx.Core.dll" Private="false" />
-    <Reference Include="$(BepInEx)\core\BepInEx.Unity.IL2CPP.dll" Private="false" />
-    <Reference Include="$(BepInEx)\core\Il2CppInterop.Runtime.dll" Private="false" />
-    <Reference Include="$(BepInEx)\core\Il2CppInterop.Common.dll" Private="false" />
-    <Reference Include="$(BepInEx)\core\0Harmony.dll" Private="false" />
-    <Reference Include="$(BepInEx)\plugins\sptushonka\SPTushonka.Common.dll" Private="false" />
-    <Reference Include="$(BepInEx)\interop\*.dll" Private="false" />
+  <ItemGroup Condition="'$(SptIs5)' == 'true'">
+    <Reference Include="$(BepInEx)/core/BepInEx.Core.dll" Private="false" />
+    <Reference Include="$(BepInEx)/core/BepInEx.Unity.IL2CPP.dll" Private="false" />
+    <Reference Include="$(BepInEx)/core/Il2CppInterop.Runtime.dll" Private="false" />
+    <Reference Include="$(BepInEx)/core/Il2CppInterop.Common.dll" Private="false" />
+    <Reference Include="$(BepInEx)/core/0Harmony.dll" Private="false" />
+    <Reference Include="$(BepInEx)/plugins/sptushonka/SPTushonka.Common.dll" Private="false" />
+    <Reference Include="$(BepInEx)/interop/*.dll" Private="false" />
   </ItemGroup>
 
-  <Target Name="NeedsSptPath" BeforeTargets="ResolveAssemblyReferences" Condition=" '$(SPTPath)' == '' ">
-    <Error Text="Put your SPT 5.0 folder in spt-path.txt, or build with -p:SPTPath=&quot;C:\path\to\SPT&quot;" />
-  </Target>
+  <ItemGroup Condition="'$(SptIs41)' == 'true'">
+    <Reference Include="$(BepInEx)/core/BepInEx.dll" Private="false" />
+    <Reference Include="$(BepInEx)/core/0Harmony.dll" Private="false" />
+    <Reference Include="$(BepInEx)/plugins/spt/spt-common.dll" Private="false" />
+    <Reference Include="$(Managed)/Assembly-CSharp.dll" Private="false" />
+    <Reference Include="$(Managed)/Comfort.dll" Private="false" />
+    <Reference Include="$(Managed)/Comfort.Unity.dll" Private="false" />
+    <Reference Include="$(Managed)/CommonExtensions.dll" Private="false" />
+    <Reference Include="$(Managed)/ItemComponent.Types.dll" Private="false" />
+    <Reference Include="$(Managed)/ItemTemplate.Types.dll" Private="false" />
+    <Reference Include="$(Managed)/Newtonsoft.Json.dll" Private="false" />
+    <Reference Include="$(Managed)/Sirenix.Serialization.dll" Private="false" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="$(Managed)/Unity.TextMeshPro.dll" Private="false" />
+    <Reference Include="$(Managed)/UnityEngine.dll" Private="false" />
+    <Reference Include="$(Managed)/UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="$(Managed)/UnityEngine.UI.dll" Private="false" />
+    <Reference Include="$(Managed)/UnityEngine.UIModule.dll" Private="false" />
+  </ItemGroup>
 
 </Project>
