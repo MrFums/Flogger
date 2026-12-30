@@ -7,7 +7,7 @@
     <TargetFramework Condition="'$(SptIs5)' == 'true'">net10.0</TargetFramework>
     <TargetFramework Condition="'$(SptIs41)' == 'true'">net472</TargetFramework>
     <!-- the same number as in Plugin.cs, one for both SPT versions -->
-    <Version>1.2.2</Version>
+    <Version>1.2.3</Version>
     <AssemblyName>Flogger</AssemblyName>
     <RootNamespace>Flogger</RootNamespace>
     <LangVersion>latest</LangVersion>

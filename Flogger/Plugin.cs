@@ -92,7 +92,7 @@ namespace Flogger
         public const string Guid = "com.fums.flogger";
         public const string Name = "Fums-Flogger";
         // the same number as in Flogger.csproj, one for both SPT versions
-        public const string Version = "1.2.2";
+        public const string Version = "1.2.3";
 
 #if SPT5
         internal static new ManualLogSource Log;
@@ -507,6 +507,9 @@ namespace Flogger
             {
                 Item item = itemContext?.Item;
                 if (!Plugin.Enabled.Value || !Plugin.InMenu.Value || menu == null || item == null || Market.InRaid)
+                    return;
+                // UI Fixes' menu for an empty slot: its item is what the slot is on, a whole gun or everything you wear
+                if (Interop.ClassName(menu) == "UIFixes.EmptySlotMenu")
                     return;
                 if (itemContext.ViewType != EItemViewType.Inventory)
                 {

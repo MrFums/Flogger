@@ -53,6 +53,11 @@ namespace Flogger
             return obj;
         }
 
+        public static string ClassName(object obj)
+        {
+            return obj?.GetType().FullName;
+        }
+
         public static bool Is<T>(object obj) where T : class
         {
             return obj is T;

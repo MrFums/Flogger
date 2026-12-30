@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.3
+
+**Both versions**
+
+- With UI Fixes installed, right clicking an empty gear slot showed Quick sell with a price in the millions: it was looking at everything you're wearing. Empty attachment slots on a gun had it too, for the whole gun. Quick sell isn't on empty slots anymore, and Flogger never tries to sell your whole loadout. Thanks to Dark for the report.
+
 ## 1.2.2
 
 One version number for SPT 4.1 and 5.0 from now on. They're still separate zips.

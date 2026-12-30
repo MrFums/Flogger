@@ -53,6 +53,16 @@ namespace Flogger
             return obj == null ? IntPtr.Zero : obj.Pointer;
         }
 
+        // The class the game itself has for an object. A patch gets the wrapper of the type the method declares, so
+        // GetType() doesn't tell for a class another mod added.
+        public static string ClassName(Il2CppObjectBase obj)
+        {
+            if (obj == null || obj.Pointer == IntPtr.Zero)
+                return null;
+            IntPtr type = IL2CPP.il2cpp_object_get_class(obj.Pointer);
+            return Marshal.PtrToStringAnsi(IL2CPP.il2cpp_class_get_namespace(type)) + "." + Marshal.PtrToStringAnsi(IL2CPP.il2cpp_class_get_name(type));
+        }
+
         public static bool Is<T>(Il2CppObjectBase obj) where T : Il2CppObjectBase
         {
             return obj != null && obj.TryCast<T>() != null;

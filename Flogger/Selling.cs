@@ -577,6 +577,9 @@ namespace Flogger
             if (equipment == null)
                 return false;
             string equipmentId = equipment.Id.ToString();
+            // everything you wear is an item to the game too, and the flea allows it
+            if (item.Id.ToString() == equipmentId)
+                return false;
             Item holder = item.CurrentAddress?.Container?.ParentItem;
             if (holder != null && holder.Id.ToString() == equipmentId)
                 return true;
